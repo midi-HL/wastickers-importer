@@ -1,0 +1,15 @@
+Sticker Studio 是一款免费、开源、无广告的 Android 贴纸应用，用于创建、编辑和整理贴纸包。
+
+用自己的图片、GIF 或短视频（最长三秒）制作贴纸，也可以从空白画布开始制作纯文字贴纸。编辑工具包括矩形、圆角、圆形或自由裁剪，擦除与恢复、连通相似色区域去背景、文字、涂鸦、描边、旋转、镜像、亮度与饱和度调整，并支持撤销和重做。
+
+导入已有贴纸包：打开或分享 .wastickers 文件，或粘贴 Telegram 贴纸包链接下载并转换其贴纸。下载 Telegram 贴纸包通过 Telegram Bot API 完成，需要你自备 Bot Token。多个 Telegram 贴纸包可同时作为独立任务导入，各自显示进度并可单独取消或重试；较大的导入包会自动拆成多个小包。
+
+静态包可添加到 WhatsApp、WhatsApp Business 或 Telegram，动态包可添加到 WhatsApp，也可导出 .wastickers 文件留存或分享。
+
+功能：
+• 个人贴纸库：草稿、封面、表情设置、复制与排序
+• 浅色、深色或跟随系统外观，内置配色，或在支持的设备上跟随壁纸颜色
+• 简体中文和英语界面
+• 无需注册账号；应用只申请网络权限
+
+支持 Android 7.0 及以上。Sticker Studio 以 GPL-3.0-only 发布。源码：https://github.com/midi-HL/wastickers-importer

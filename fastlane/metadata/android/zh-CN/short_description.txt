@@ -1,0 +1,1 @@
+制作贴纸，导入 Telegram 与 .wastickers 贴纸包，分享到 WhatsApp
