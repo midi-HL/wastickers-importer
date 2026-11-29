@@ -11,6 +11,11 @@ on:
         required: false
         type: string
         default: ''
+      build_fdroid:
+        description: Also build the F-Droid flavor APK for verification (never published)
+        required: false
+        type: boolean
+        default: false
 
 permissions:
   contents: write
@@ -228,3 +233,78 @@ jobs:
               --generate-notes \
               artifacts/release/*.apk
           fi
+
+  # Verification-only build of the F-Droid flavor. Runs solely on a manual
+  # dispatch with build_fdroid=true. No VERSION_CODE override is passed, so
+  # the versionCode derives from versionName exactly as in the F-Droid
+  # build recipe, and no release keystore is provided (F-Droid signs its
+  # own builds). The APK is kept only as a short-lived Actions artifact;
+  # it is never attached to a GitHub Release and no tag is created.
+  fdroid-verify:
+    if: github.event_name == 'workflow_dispatch' && inputs.build_fdroid
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Set up JDK 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+          cache: gradle
+
+      - name: Set up Android SDK
+        uses: android-actions/setup-android@v3
+        with:
+          packages: ''
+          accept-android-sdk-licenses: true
+          log-accepted-android-sdk-licenses: false
+
+      - name: Install SDK packages, NDK and CMake
+        run: sdkmanager "platforms;android-35" "build-tools;35.0.0" "platform-tools" "ndk;27.0.12077973" "cmake;3.22.1" >/dev/null
+
+      - name: Verify vendored native sources
+        run: python3 scripts/verify-dependencies.py
+
+      - name: Build F-Droid flavor release APK (assembleFdroidRelease)
+        run: |
+          chmod +x ./gradlew
+          ./gradlew --no-daemon --stacktrace assembleFdroidRelease
+
+      - name: Inspect F-Droid APK
+        run: |
+          AAPT2="$ANDROID_SDK_ROOT/build-tools/35.0.0/aapt2"
+          mapfile -t apks < <(find app/build/outputs/apk/fdroid/release -name '*.apk' | sort)
+          echo "APK count: ${#apks[@]}"
+          printf '%s\n' "${apks[@]}"
+          if [ "${#apks[@]}" -ne 1 ]; then
+            echo "::error::F-Droid build must produce exactly one universal APK, got ${#apks[@]}"
+            exit 1
+          fi
+          {
+            echo "### F-Droid flavor verification build"
+            echo "| 文件 | 体积 |"
+            echo "| --- | ---: |"
+            echo "| $(basename "${apks[0]}") | $(du -h "${apks[0]}" | cut -f1) |"
+            echo '```'
+            "$AAPT2" dump badging "${apks[0]}" | head -3
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+          "$AAPT2" dump badging "${apks[0]}" | head -1 | tee badging.txt
+          grep -q "package: name='io.github.midihl.wastickersimporter'" badging.txt
+          grep -q "versionCode='30300'" badging.txt
+          grep -q "versionName='3.3.0'" badging.txt
+          echo "package / versionCode=30300 / versionName=3.3.0 verified"
+          echo "Generated BuildConfig (fdroid release):"
+          find app/build/generated -path '*fdroid*' -name BuildConfig.java | while read -r f; do
+            echo "--- $f"
+            grep 'UPDATE_CHECK_ENABLED' "$f" || true
+          done
+
+      - name: Upload F-Droid verification APK
+        uses: actions/upload-artifact@v4
+        with:
+          name: apk-fdroid-verify
+          path: app/build/outputs/apk/fdroid/release/*.apk
+          retention-days: 7
+          if-no-files-found: error
