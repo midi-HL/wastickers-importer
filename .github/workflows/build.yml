@@ -93,13 +93,13 @@ jobs:
           chmod +x ./gradlew
           ./gradlew --no-daemon --stacktrace \
             -PVERSION_NAME="$VERSION_NAME" -PVERSION_CODE="$VERSION_CODE" \
-            lint test assembleDebug assembleRelease assembleDebugAndroidTest
+            lint test assembleGithubDebug assembleGithubRelease assembleGithubDebugAndroidTest
 
       - name: Collect APK artifacts
         run: |
           mkdir -p artifacts/debug artifacts/release
-          find app/build/outputs/apk/debug -name '*.apk' -exec cp {} artifacts/debug/ \;
-          find app/build/outputs/apk/release -name '*.apk' -exec cp {} artifacts/release/ \;
+          find app/build/outputs/apk/githubDebug -name '*.apk' -exec cp {} artifacts/debug/ \;
+          find app/build/outputs/apk/githubRelease -name '*.apk' -exec cp {} artifacts/release/ \;
           echo "### 本次产物（versionName=$VERSION_NAME, versionCode=$VERSION_CODE）" >> "$GITHUB_STEP_SUMMARY"
           echo "| 类型 | 文件 | 体积 |" >> "$GITHUB_STEP_SUMMARY"
           echo "| --- | --- | ---: |" >> "$GITHUB_STEP_SUMMARY"
@@ -158,7 +158,7 @@ jobs:
         uses: actions/upload-artifact@v4
         with:
           name: apk-device-tests
-          path: app/build/outputs/apk/androidTest/debug/*.apk
+          path: app/build/outputs/apk/androidTest/githubDebug/*.apk
           if-no-files-found: error
 
       - name: Upload test and lint reports
@@ -190,10 +190,10 @@ jobs:
       - name: Build side-by-side device validation package
         run: |
           ./gradlew --no-daemon -PPREVIEW_APPLICATION_ID=io.github.midihl.wastickersimporter.studiotestv3 \
-            -PVERSION_NAME="$VERSION_NAME" -PVERSION_CODE="$VERSION_CODE" assembleDebug assembleDebugAndroidTest
+            -PVERSION_NAME="$VERSION_NAME" -PVERSION_CODE="$VERSION_CODE" assembleGithubDebug assembleGithubDebugAndroidTest
           mkdir -p artifacts/preview
-          cp app/build/outputs/apk/debug/*x86_64*.apk artifacts/preview/
-          cp app/build/outputs/apk/androidTest/debug/*.apk artifacts/preview/
+          cp app/build/outputs/apk/githubDebug/*x86_64*.apk artifacts/preview/
+          cp app/build/outputs/apk/androidTest/githubDebug/*.apk artifacts/preview/
 
       - name: Upload side-by-side device validation package
         uses: actions/upload-artifact@v4

@@ -12,10 +12,27 @@ val appVersionName = (project.findProperty("VERSION_NAME") as String?)
     ?: System.getenv("VERSION_NAME")
     ?: projectProperties.getProperty("versionName")
     ?: "1.0.0"
+// Fixed, reproducible versionCode derived from versionName (3.3.0 -> 30300),
+// as required by F-Droid. CI may still override it explicitly via
+// -PVERSION_CODE / the VERSION_CODE env var; that override wins so existing
+// GitHub release builds keep their historical numbering.
+val derivedVersionCode = appVersionName.split('.', '-').let { parts ->
+    val major = parts.getOrNull(0)?.toIntOrNull() ?: 0
+    val minor = parts.getOrNull(1)?.toIntOrNull() ?: 0
+    val patch = parts.getOrNull(2)?.toIntOrNull() ?: 0
+    major * 10000 + minor * 100 + patch
+}
 val appVersionCode = (project.findProperty("VERSION_CODE") as String?)
     ?.toIntOrNull()
     ?: System.getenv("VERSION_CODE")?.toIntOrNull()
-    ?: 1
+    ?: derivedVersionCode
+
+// ABI splits stay enabled for the GitHub distribution, but a build that
+// targets the fdroid flavor (or passes -PFDROID_BUILD=true) must produce a
+// single universal APK, which is the only form F-Droid distributes.
+val fdroidBuildRequested = gradle.startParameter.taskNames.any {
+    it.contains("fdroid", ignoreCase = true)
+} || (project.findProperty("FDROID_BUILD") as String?)?.toBoolean() == true
 
 android {
     namespace = "io.github.midihl.wastickersimporter"
@@ -31,6 +48,8 @@ android {
         versionName = appVersionName
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
         buildConfigField("String", "CONTENT_PROVIDER_AUTHORITY", "\"${applicationId}.stickercontentprovider\"")
+        // Overridden to false by the fdroid flavor below.
+        buildConfigField("boolean", "UPDATE_CHECK_ENABLED", "true")
         manifestPlaceholders["contentProviderAuthority"] = "${applicationId}.stickercontentprovider"
         externalNativeBuild {
             cmake {
@@ -54,6 +73,21 @@ android {
         cmake {
             path = file("src/main/cpp/CMakeLists.txt")
             version = "3.22.1"
+        }
+    }
+
+    flavorDimensions += "distribution"
+    productFlavors {
+        // Direct GitHub distribution: ABI splits + in-app update check.
+        create("github") {
+            dimension = "distribution"
+        }
+        // F-Droid distribution: single universal APK (splits are disabled
+        // for fdroid builds above) and no in-app update check, since
+        // F-Droid delivers updates itself.
+        create("fdroid") {
+            dimension = "distribution"
+            buildConfigField("boolean", "UPDATE_CHECK_ENABLED", "false")
         }
     }
 
@@ -105,7 +139,7 @@ android {
 
     splits {
         abi {
-            isEnable = true
+            isEnable = !fdroidBuildRequested
             reset()
             include("armeabi-v7a", "arm64-v8a", "x86", "x86_64")
             isUniversalApk = true

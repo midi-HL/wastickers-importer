@@ -1,0 +1,15 @@
+Sticker Studio is a free, open-source, ad-free Android app for creating, editing, and organizing sticker packs.
+
+Create stickers from your own pictures, GIFs, or short videos (up to three seconds), or start from a blank canvas for text stickers. Edit with crop (rectangle, rounded, circle, or freehand), erase and restore, similar-color background removal, text, drawing, outlines, rotate, mirror, and brightness or saturation adjustments, with undo and redo.
+
+Import packs you already have: open or share a .wastickers file, or paste a Telegram sticker-pack link to download and convert its stickers. Downloading Telegram packs uses the Telegram Bot API with a Bot Token you supply yourself. Several Telegram packs can be imported at once as separate tasks, each with its own progress, cancel, and retry. Large imported packs are split into smaller packs automatically.
+
+Add static packs to WhatsApp, WhatsApp Business, or Telegram, add animated packs to WhatsApp, or export a .wastickers file to keep or share.
+
+Features:
+• Personal sticker library with drafts, pack covers, emoji assignment, duplicating, and reordering
+• Light, dark, or system appearance, built-in color palettes, or wallpaper colors on supported devices
+• English and Simplified Chinese interface
+• No account required; the app requests only the Internet permission
+
+Requires Android 7.0 or later. Sticker Studio is released under the GNU General Public License v3.0 only (GPL-3.0-only). Source code: https://github.com/midi-HL/wastickers-importer
