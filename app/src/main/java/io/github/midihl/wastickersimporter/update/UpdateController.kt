@@ -40,6 +40,13 @@ internal class UpdateController(
     init { owner.lifecycle.addObserver(this) }
 
     fun bindSettings() {
+        // F-Droid builds ship without the GitHub update check: hide the
+        // whole settings section and wire nothing.
+        if (!BuildConfig.UPDATE_CHECK_ENABLED) {
+            owner.findViewById<android.view.View>(R.id.update_section)?.visibility =
+                android.view.View.GONE
+            return
+        }
         status = owner.findViewById(R.id.update_status)
         button = owner.findViewById(R.id.update_check_button)
         val automatic = owner.findViewById<MaterialSwitch>(R.id.update_auto_switch)
@@ -52,6 +59,7 @@ internal class UpdateController(
     }
 
     fun checkAutomatically() {
+        if (!BuildConfig.UPDATE_CHECK_ENABLED) return
         // Side-by-side development packages must never offer a production APK as their own update.
         if (BuildConfig.APPLICATION_ID != "io.github.midihl.wastickersimporter") return
         if (!preferences.getBoolean("automatic", true)) return
@@ -63,6 +71,7 @@ internal class UpdateController(
     }
 
     private fun check(manual: Boolean) {
+        if (!BuildConfig.UPDATE_CHECK_ENABLED) return
         if (request != null || !owner.lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED)) return
         button?.isEnabled = false
         status?.setText(R.string.update_checking)

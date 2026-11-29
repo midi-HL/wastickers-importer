@@ -1,0 +1,4 @@
+Telegram sticker-pack links can now be added as independent import tasks; keep adding links while packs are fetched, downloaded, and converted in parallel.
+Choose 1–6 shared import threads in Settings (default: 2). Animated conversions also respect available memory.
+Each task shows its own progress and can be cancelled or retried individually; clearing finished tasks keeps the imported packs in your library.
+Re-importing a pack preserves sticker order, custom pack names, and authors.
