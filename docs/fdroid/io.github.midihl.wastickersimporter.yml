@@ -1,21 +1,22 @@
-# F-Droid (fdroiddata) build metadata draft for Sticker Studio.
+# F-Droid (fdroiddata) build metadata for Sticker Studio.
 # Target location when submitting: fdroiddata/metadata/io.github.midihl.wastickersimporter.yml
-# (in a merge request to https://gitlab.com/fdroid/fdroiddata)
+# (merge request to https://gitlab.com/fdroid/fdroiddata, branch named
+# io.github.midihl.wastickersimporter, MR title "New app: Sticker Studio").
 #
-# OPEN POINTS before submission (see docs/fdroid/F-Droid提交资料与递交清单.md):
-# 1. versionCode: upstream currently injects versionCode from the CI run number
-#    (-PVERSION_CODE=$github.run_number), so the source tree has no fixed code.
-#    The value 30300 below (= 3*10000 + 3*100 + 0) is a PROPOSAL: the F-Droid
-#    build would pin it via gradleprops. It must be agreed and ideally replaced
-#    by a deterministic versionCode formula in the app build before submitting.
-# 2. The app enables ABI splits (4 ABIs + universal, all with the same
-#    versionCode). F-Droid serves one APK per versionCode, so the build recipe
-#    may need the splits disabled for the F-Droid build, or the universal APK
-#    selected. Confirm with reviewers / a local `fdroid build` test run.
-# 3. ffmpeg-kit-min is resolved through an Aliyun Maven mirror declared in
-#    settings.gradle.kts (group com.arthenica only). Reviewers may ask why the
-#    mirror is needed; be ready to show the artifact is the unmodified
-#    Maven Central artifact (SHA256 recorded in NOTICE).
+# Status 2026-11-29: all three pre-submission decisions are implemented on
+# main and this file is final:
+# 1. versionCode is derived deterministically from versionName in
+#    app/build.gradle.kts (3.3.0 -> 30300); no CI run number involved.
+# 2. The fdroid product flavor disables ABI splits for fdroid builds, so
+#    the build produces a single universal APK.
+# 3. The fdroid flavor sets BuildConfig.UPDATE_CHECK_ENABLED=false, which
+#    hides the update settings section and disables the in-app GitHub
+#    update check.
+# Builds.commit points at the main-branch merge commit that contains the
+# fdroid flavor and the fastlane metadata (post-merge HEAD of PR #1).
+# Note: ffmpeg-kit-min is resolved through the Aliyun Maven mirror declared
+# in settings.gradle.kts (group com.arthenica only); the artifact is the
+# unmodified upstream artifact, SHA256 recorded in NOTICE.
 
 Categories:
   - Graphics
@@ -32,13 +33,10 @@ Repo: https://github.com/midi-HL/wastickers-importer.git
 Builds:
   - versionName: 3.3.0
     versionCode: 30300
-    commit: v3.3.0
+    commit: 3bd4a4831f986fe7e20a9f25a83d87dc781d0877
     subdir: app
     gradle:
-      - yes
-    gradleprops:
-      - VERSION_NAME=3.3.0
-      - VERSION_CODE=30300
+      - fdroid
     ndk: 27.0.12077973
 AutoUpdateMode: Version
 UpdateCheckMode: Tags
