@@ -34,6 +34,7 @@ class StickerCanvasView @JvmOverloads constructor(context: Context, attrs: Attri
         set(value) { field = value; invalidate() }
     var onHistoryChanged: (() -> Unit)? = null
     var onInteraction: (() -> Unit)? = null
+    var onTextScaled: ((Float) -> Unit)? = null
     var isDirectManipulation = false
         private set
     private var image = StickerImageTools.empty()
@@ -42,6 +43,7 @@ class StickerCanvasView @JvmOverloads constructor(context: Context, attrs: Attri
     private val undo = ArrayDeque<Bitmap>()
     private val redo = ArrayDeque<Bitmap>()
     private val paint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG)
+    private val bitmapPaint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG)
     private val imageRect = RectF()
     private val selection = Path()
     private val selectionBounds = RectF()
@@ -123,7 +125,7 @@ class StickerCanvasView @JvmOverloads constructor(context: Context, attrs: Attri
     }
 
     private fun transformedImage(): Bitmap = StickerImageTools.empty().also {
-        Canvas(it).drawBitmap(image, contentMatrix, paint)
+        Canvas(it).drawBitmap(image, contentMatrix, bitmapPaint)
     }
 
     fun resetTransform() { contentMatrix.reset(); invalidate() }
@@ -198,9 +200,8 @@ class StickerCanvasView @JvmOverloads constructor(context: Context, attrs: Attri
             canvas.drawRect(x * 32f, y * 32f, (x + 1) * 32f, (y + 1) * 32f, paint)
         }
         canvas.translate(panX, panY); canvas.scale(zoom, zoom)
-        paint.color = Color.WHITE
-        if (tool == Tool.TRANSFORM) canvas.drawBitmap(image, contentMatrix, paint)
-        else canvas.drawBitmap(image, 0f, 0f, paint)
+        if (tool == Tool.TRANSFORM) canvas.drawBitmap(image, contentMatrix, bitmapPaint)
+        else canvas.drawBitmap(image, 0f, 0f, bitmapPaint)
         if (tool == Tool.TEXT) {
             drawText(canvas)
             val layout = textLayout()
@@ -293,13 +294,7 @@ class StickerCanvasView @JvmOverloads constructor(context: Context, attrs: Attri
                             contentMatrix.postTranslate(outputX(vx) - previousX, outputY(vy) - previousY)
                         }
                         !suppressDrawing -> when (tool) {
-                            Tool.RECT, Tool.ROUNDED, Tool.CIRCLE -> {
-                                val side = min(abs(x - startX), abs(y - startY))
-                                val ex = if (tool == Tool.CIRCLE) startX + if (x >= startX) side else -side else x
-                                val ey = if (tool == Tool.CIRCLE) startY + if (y >= startY) side else -side else y
-                                selectionBounds.set(min(startX, ex), min(startY, ey), maxOf(startX, ex), maxOf(startY, ey))
-                                updateCropPath()
-                            }
+                            Tool.RECT, Tool.ROUNDED, Tool.CIRCLE -> resizeCrop(x, y)
                             Tool.FREE -> { selection.lineTo(x, y); selection.computeBounds(selectionBounds, true) }
                             Tool.ERASE, Tool.RESTORE, Tool.DRAW -> {
                                 strokePath.quadTo(previousX, previousY, (previousX + x) / 2f, (previousY + y) / 2f)
@@ -323,8 +318,22 @@ class StickerCanvasView @JvmOverloads constructor(context: Context, attrs: Attri
             }
             MotionEvent.ACTION_UP -> {
                 if (!suppressDrawing) {
+                    val endX = imageX(event.x)
+                    val endY = imageY(event.y)
+                    if (abs(event.x - downViewX) + abs(event.y - downViewY) > touchSlop) moved = true
+                    if (tool == Tool.NONE && baseline == null && moved) startDirectTransform()
                     when (tool) {
-                        Tool.FREE -> { selection.close(); selection.computeBounds(selectionBounds, true) }
+                        Tool.RECT, Tool.ROUNDED, Tool.CIRCLE -> resizeCrop(endX, endY)
+                        Tool.FREE -> {
+                            selection.lineTo(endX, endY)
+                            selection.close()
+                            selection.computeBounds(selectionBounds, true)
+                        }
+                        Tool.TRANSFORM -> contentMatrix.postTranslate(outputX(event.x) - previousX, outputY(event.y) - previousY)
+                        Tool.TEXT -> {
+                            textX = (textX + endX - previousX).coerceIn(0f, 512f)
+                            textY = (textY + endY - previousY).coerceIn(0f, 512f)
+                        }
                         Tool.ERASE, Tool.RESTORE, Tool.DRAW -> {
                             strokePath.lineTo(imageX(event.x), imageY(event.y)); renderStroke()
                         }
@@ -343,6 +352,7 @@ class StickerCanvasView @JvmOverloads constructor(context: Context, attrs: Attri
             }
             MotionEvent.ACTION_CANCEL -> {
                 endStroke(rollback = true)
+                selected = selectedAtDown; selection.set(selectionAtDown); selectionBounds.set(boundsAtDown)
                 if (isDirectManipulation) cancel()
                 activePointer = MotionEvent.INVALID_POINTER_ID
                 parent?.requestDisallowInterceptTouchEvent(false)
@@ -387,6 +397,7 @@ class StickerCanvasView @JvmOverloads constructor(context: Context, attrs: Attri
             }
             Tool.TEXT -> {
                 textSizePx *= ratio
+                onTextScaled?.invoke(textSizePx)
                 textX = (textX + (focusX - previousFocusX) / zoom).coerceIn(0f, 512f)
                 textY = (textY + (focusY - previousFocusY) / zoom).coerceIn(0f, 512f)
             }
@@ -401,6 +412,14 @@ class StickerCanvasView @JvmOverloads constructor(context: Context, attrs: Attri
             }
         }
         previousFocusX = focusX; previousFocusY = focusY; previousSpan = span
+    }
+
+    private fun resizeCrop(currentX: Float, currentY: Float) {
+        val side = min(abs(currentX - startX), abs(currentY - startY))
+        val endX = if (tool != Tool.CIRCLE) currentX else startX + if (currentX >= startX) side else -side
+        val endY = if (tool != Tool.CIRCLE) currentY else startY + if (currentY >= startY) side else -side
+        selectionBounds.set(min(startX, endX), min(startY, endY), maxOf(startX, endX), maxOf(startY, endY))
+        updateCropPath()
     }
 
     private fun updateCropPath() {
@@ -419,7 +438,7 @@ class StickerCanvasView @JvmOverloads constructor(context: Context, attrs: Attri
         val source = strokeBase ?: return
         val canvas = Canvas(image)
         canvas.drawColor(Color.TRANSPARENT, PorterDuff.Mode.CLEAR)
-        canvas.drawBitmap(source, 0f, 0f, paint)
+        canvas.drawBitmap(source, 0f, 0f, bitmapPaint)
         val brush = Paint(3).apply {
             strokeWidth = brushSize; strokeCap = Paint.Cap.ROUND; strokeJoin = Paint.Join.ROUND
             style = Paint.Style.STROKE; color = brushColor
@@ -435,7 +454,7 @@ class StickerCanvasView @JvmOverloads constructor(context: Context, attrs: Attri
                 val area = Path(); brush.getFillPath(path, area)
                 val save = canvas.save(); canvas.clipPath(area)
                 canvas.drawColor(Color.TRANSPARENT, PorterDuff.Mode.CLEAR)
-                canvas.drawBitmap(restoreImage, 0f, 0f, paint); canvas.restoreToCount(save)
+                canvas.drawBitmap(restoreImage, 0f, 0f, bitmapPaint); canvas.restoreToCount(save)
             }
             else -> canvas.drawPath(path, brush)
         }

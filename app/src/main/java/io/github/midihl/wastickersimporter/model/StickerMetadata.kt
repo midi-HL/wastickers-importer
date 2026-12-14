@@ -9,6 +9,6 @@ object StickerMetadata {
         StickerNames.emojisFromFileName(fileName, fallback)
 
     fun apiEmojis(value: String, fallback: String = "😀"): List<String> =
-        value.codePoints().toArray().take(3).map { String(Character.toChars(it)) }
+        StickerNames.graphemes(value).take(3)
             .ifEmpty { listOf(fallback) }
 }

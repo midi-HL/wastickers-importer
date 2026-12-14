@@ -8,7 +8,6 @@
 <string name="studio_discard">丢弃草稿</string>
 <string name="studio_discard_question">丢弃当前制作草稿？已保存的贴纸包不受影响。</string>
 <string name="studio_default_name">我的贴纸</string>
-<string name="studio_count">%1$d / 30 张 · 1 张即可保存，WhatsApp 至少需要 3 张</string>
 <string name="studio_edit">编辑贴纸</string>
 <string name="studio_emojis">关联表情（最多 3 个）</string>
 <string name="studio_duplicate">复制一张</string>
@@ -16,9 +15,11 @@
 <string name="studio_move_right">向后移动</string>
 <string name="studio_cover">设为封面</string>
 <string name="studio_item_title">贴纸 %1$d</string>
-<string name="studio_limit">每包支持 1–30 张贴纸，请分包制作。</string>
+<string name="studio_no_picker">找不到可选择图片或视频的应用。</string>
+<string name="studio_delete_question">从草稿中删除第 %1$d 张贴纸？</string>
+<string name="studio_emoji_required">请输入至少一个表情。</string>
+<string name="studio_import_failed">第 %1$d 项导入失败。%2$s</string>
 <string name="studio_bad_image">无法处理这张图片，请选择其他文件。</string>
-<string name="studio_mixed">静态和动态贴纸需要分别制作成包。</string>
 <string name="studio_animation_edit">动态贴纸可在导入时裁剪时间；逐帧画面编辑暂不支持。</string>
 <string name="studio_video_start">起始时间（秒）</string>
 <string name="studio_video_duration">保留时长（最多 3 秒）</string>
@@ -34,8 +35,8 @@
 <string name="studio_details">贴纸包信息</string>
 <string name="studio_autosave_note">草稿自动保存，随时回来继续制作。</string>
 <string name="studio_stickers">我的贴纸</string>
-<string name="studio_short_count">%1$d / 30</string>
-<string name="studio_stickers_note">1 张即可保存 · WhatsApp 每包至少 3 张</string>
+<string name="studio_short_count">%1$d 张</string>
+<string name="studio_stickers_note">1 张即可保存。添加到 WhatsApp 时按动静态分组，每包 3–30 张。</string>
 <string name="studio_add_sticker">添加贴纸</string>
 <string name="studio_empty_title">制作你的第一张贴纸</string>
 <string name="studio_empty_note">从相册选择图片或视频，\n也可以用文字和表情开始创作。</string>

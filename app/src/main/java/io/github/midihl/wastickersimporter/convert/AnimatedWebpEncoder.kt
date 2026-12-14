@@ -3,10 +3,6 @@ package io.github.midihl.wastickersimporter.convert
 import android.graphics.Bitmap
 import com.github.penfeizhou.animation.awebpencoder.WebPEncoder
 
-/**
- * libwebp-compatible animated WebP muxing via APNG4Android's WebPEncoder.
- * Frames are supplied one at a time by the caller; this object never retains a whole pack.
- */
 object AnimatedWebpEncoder {
     const val MAX_BYTES = 500 * 1024
 
@@ -19,26 +15,33 @@ object AnimatedWebpEncoder {
         width: Int,
         height: Int,
         quality: Int,
-        pixels: IntArray,
-        durations: IntArray,
-        frameCount: Int
+        frames: Array<Bitmap>,
+        durations: IntArray
     ): ByteArray?
+
+    @JvmStatic
+    private external fun nativeReadSticker(bytes: ByteArray, pixels: IntArray?): Boolean
+
+    fun isAnimatedSticker(bytes: ByteArray) = nativeReadSticker(bytes, null)
+
+    fun firstFrame(bytes: ByteArray): Bitmap? {
+        val pixels = IntArray(512 * 512)
+        if (!nativeReadSticker(bytes, pixels)) return null
+        return Bitmap.createBitmap(pixels, 512, 512, Bitmap.Config.ARGB_8888)
+    }
 
     data class Frame(val bitmap: Bitmap, val durationMs: Int)
 
     fun encode(frames: List<Frame>, quality: Int): ByteArray {
         require(frames.isNotEmpty()) { "animated sticker needs at least one frame" }
         val first = frames.first().bitmap
-        val frameSize = first.width * first.height
-        val pixels = IntArray(frameSize * frames.size)
-        val durations = IntArray(frames.size)
-        frames.forEachIndexed { index, frame ->
-            val bitmap = frame.bitmap
+        val bitmaps = Array(frames.size) { index ->
+            val bitmap = frames[index].bitmap
             require(bitmap.width == first.width && bitmap.height == first.height) { "all frames must share dimensions" }
-            bitmap.getPixels(pixels, index * frameSize, first.width, 0, 0, first.width, first.height)
-            durations[index] = frame.durationMs.coerceAtLeast(8)
+            bitmap
         }
-        val native = nativeEncode(first.width, first.height, quality, pixels, durations, frames.size)
+        val durations = IntArray(frames.size) { frames[it].durationMs.coerceAtLeast(8) }
+        val native = nativeEncode(first.width, first.height, quality, bitmaps, durations)
         if (native != null && native.isNotEmpty()) return native
         val encoder = WebPEncoder().loopCount(0).quality(quality).backgroundColor(0)
         frames.forEach { frame ->
@@ -62,30 +65,28 @@ object AnimatedWebpEncoder {
         qualities: IntArray = intArrayOf(90, 80, 70, 60, 50, 40),
         cancelled: () -> Boolean = { false }
     ): ByteArray? {
-        var last: ByteArray? = null
+        if (frames.isEmpty()) return null
+        var previousSize = 0
         for (fps in frameRates) {
             val sampled = sampleFrames(frames, fps)
+            if (sampled.size == previousSize) continue
+            previousSize = sampled.size
             for (quality in qualities) {
                 if (cancelled()) throw kotlinx.coroutines.CancellationException("cancelled")
                 val bytes = encode(sampled, quality)
-                last = bytes
                 if (bytes.size <= MAX_BYTES) return bytes
             }
         }
-        return last
+        return null
     }
 
     private fun sampleFrames(frames: List<Frame>, fps: Int): List<Frame> {
-        if (frames.isEmpty()) return emptyList()
-        val sourceFps = 1000.0 / frames.first().durationMs.coerceAtLeast(1)
-        if (fps >= sourceFps) return frames
-        val step = sourceFps / fps
-        val out = ArrayList<Frame>()
-        var index = 0.0
-        while (index < frames.size) {
-            out += Frame(frames[index.toInt()].bitmap, (1000.0 / fps).toInt())
-            index += step
+        val duration = frames.sumOf { it.durationMs }
+        val count = ((duration * fps + 500) / 1000).coerceAtLeast(1)
+        if (count >= frames.size) return frames
+        return List(count) { index ->
+            val time = index * duration / count
+            Frame(frames[index * frames.size / count].bitmap, (index + 1) * duration / count - time)
         }
-        return out
     }
 }

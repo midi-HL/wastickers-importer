@@ -4,7 +4,8 @@ data class StickerEntry(
     val imageFileName: String,
     val emojis: List<String>,
     val accessibilityText: String = "",
-    val sizeBytes: Long = 0L
+    val sizeBytes: Long = 0L,
+    val animated: Boolean = false
 )
 
 data class PackManifest(
@@ -28,9 +29,11 @@ data class PackManifest(
     var fetchedAt: Long = 0L,
     var groupId: String = "",
     var partIndex: Int = 0,
-    var partCount: Int = 1
+    var partCount: Int = 1,
+    val trayIndex: Int = -1
 ) {
     val stickerCount: Int get() = stickers.size
+    val containsAnimation: Boolean get() = animatedStickerPack || stickers.any { it.animated }
 }
 
 /** A parsed but not yet materialized `.wastickers` ZIP, used by both Android code and JVM tests. */

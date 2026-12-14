@@ -8,7 +8,6 @@
 <string name="studio_discard">Discard draft</string>
 <string name="studio_discard_question">Discard this draft? Your saved sticker pack will remain available.</string>
 <string name="studio_default_name">My stickers</string>
-<string name="studio_count">%1$d / 30 stickers · Save from 1; WhatsApp requires 3</string>
 <string name="studio_edit">Edit sticker</string>
 <string name="studio_emojis">Emoji (up to 3)</string>
 <string name="studio_duplicate">Duplicate</string>
@@ -16,9 +15,11 @@
 <string name="studio_move_right">Move later</string>
 <string name="studio_cover">Set as cover</string>
 <string name="studio_item_title">Sticker %1$d</string>
-<string name="studio_limit">Each pack supports 1–30 stickers. Create another pack for more.</string>
+<string name="studio_no_picker">No app is available to pick photos or videos.</string>
+<string name="studio_delete_question">Remove sticker %1$d from this draft?</string>
+<string name="studio_emoji_required">Enter at least one emoji.</string>
+<string name="studio_import_failed">Could not import item %1$d. %2$s</string>
 <string name="studio_bad_image">Could not process this image. Please choose another file.</string>
-<string name="studio_mixed">Create separate packs for static and animated stickers.</string>
 <string name="studio_animation_edit">Trim animation duration when importing. Frame-by-frame editing is not supported yet.</string>
 <string name="studio_video_start">Start time (seconds)</string>
 <string name="studio_video_duration">Duration (up to 3 seconds)</string>
@@ -34,8 +35,8 @@
 <string name="studio_details">Pack details</string>
 <string name="studio_autosave_note">Drafts save automatically. Continue whenever you like.</string>
 <string name="studio_stickers">Your stickers</string>
-<string name="studio_short_count">%1$d / 30</string>
-<string name="studio_stickers_note">Save from 1 sticker · WhatsApp requires 3 per pack</string>
+<string name="studio_short_count">%1$d</string>
+<string name="studio_stickers_note">Save from 1 sticker. For WhatsApp, each type is split into packs of 3–30.</string>
 <string name="studio_add_sticker">Add sticker</string>
 <string name="studio_empty_title">Make your first sticker</string>
 <string name="studio_empty_note">Choose a photo or video from your gallery,\nor start with text and emoji.</string>

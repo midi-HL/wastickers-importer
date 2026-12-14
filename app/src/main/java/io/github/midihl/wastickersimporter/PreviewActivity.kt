@@ -37,10 +37,9 @@ class PreviewActivity : BaseActivity() {
                 .onFailure { showError(it.message ?: getString(R.string.error_unknown)) }
         }
     }
-    private var addResultLauncher = registerForActivityResult(AddPackContract()) { (code, data) ->
-        val message = WhatsAppImporter.describeResult(this, code, data)
+    private val whatsApp = WhatsAppAddFlow(this, { showError(it) }) { message, complete ->
         UiMotion.snackbar(findViewById(R.id.preview_root), message).show()
-        if (code == android.app.Activity.RESULT_OK) {
+        if (complete) {
             addButton.text = getString(R.string.added_state)
             addButton.setIconResource(R.drawable.ic_check)
         }
@@ -75,7 +74,7 @@ class PreviewActivity : BaseActivity() {
         grid.adapter = StickerAdapter(pack)
         grid.itemAnimator = null
         findViewById<View>(R.id.preview_workspace).addOnLayoutChangeListener { _, _, _, _, _, _, _, _, _ -> updateWorkspace() }
-        addButton.setOnClickListener { saveMetadataAndAdd() }
+        addButton.setOnClickListener { whatsApp.start(pack) }
         findViewById<MaterialButton>(R.id.preview_export_button).setOnClickListener {
             pendingExport = pack
             exportFile.launch("${pack.name.take(60).replace(Regex("[^A-Za-z0-9._-]"), "_")}.wastickers")
@@ -88,13 +87,12 @@ class PreviewActivity : BaseActivity() {
             finish()
         }
         findViewById<MaterialButton>(R.id.preview_telegram_button).setOnClickListener {
-            saveMetadata(); TelegramExporter.launch(this, pack)
+            TelegramExporter.launch(this, pack)
         }
         val refetch = findViewById<MaterialButton>(R.id.preview_refetch_button)
         if (pack.sourceType == "telegram") {
             refetch.visibility = View.VISIBLE
             refetch.setOnClickListener {
-                saveMetadata()
                 startActivity(
                     Intent(this, MainActivity::class.java)
                         .putExtra(MainActivity.EXTRA_TELEGRAM_SHOR_NAME, pack.telegramShortName)
@@ -170,28 +168,6 @@ class PreviewActivity : BaseActivity() {
         pack = updated
         nameInput.setText(pack.name)
         authorInput.setText(pack.publisher)
-    }
-
-    private fun saveMetadataAndAdd() {
-        saveMetadata()
-        if (pack.stickerCount < 3) { showError(getString(R.string.studio_whatsapp_min)); return }
-        val targets = WhatsAppImporter.installedTargets(this)
-        when {
-            targets.isEmpty() -> showError(getString(R.string.error_no_whatsapp))
-            targets.size == 1 -> addResultLauncher.launch(
-                WhatsAppImporter.intent(pack.identifier, pack.name).setPackage(targets.first())
-            )
-            else -> {
-                val labels = arrayOf(getString(R.string.target_whatsapp), getString(R.string.target_whatsapp_business))
-                MaterialAlertDialogBuilder(this)
-                    .setTitle(R.string.choose_target_title)
-                    .setItems(labels) { _, which ->
-                        addResultLauncher.launch(
-                            WhatsAppImporter.intent(pack.identifier, pack.name).setPackage(targets[which])
-                        )
-                    }.show()
-            }
-        }
     }
 
     private fun showError(message: String) = MaterialAlertDialogBuilder(this)

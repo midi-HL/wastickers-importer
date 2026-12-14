@@ -3,8 +3,9 @@ package io.github.midihl.wastickersimporter
 import android.app.Activity
 import android.content.Context
 import android.content.Intent
-import android.content.pm.PackageManager
 import androidx.activity.result.contract.ActivityResultContract
+import io.github.midihl.wastickersimporter.model.PackManifest
+import io.github.midihl.wastickersimporter.model.WhatsAppPlan
 
 /**
  * WhatsApp's ENABLE_STICKER_PACK API. Constants and result handling follow the official
@@ -18,6 +19,10 @@ object WhatsAppImporter {
     const val EXTRA_AUTHORITY = "sticker_pack_authority"
     const val EXTRA_NAME = "sticker_pack_name"
     const val EXTRA_VALIDATION_ERROR = "validation_error"
+
+    fun plan(context: Context, source: PackManifest) = WhatsAppPlan.create(
+        source, context.getString(R.string.wa_static), context.getString(R.string.wa_animated)
+    )
 
     fun installedTargets(context: Context): List<String> {
         val pm = context.packageManager

@@ -13,6 +13,7 @@ import android.provider.OpenableColumns
 import com.arthenica.ffmpegkit.FFmpegKit
 import com.arthenica.ffmpegkit.ReturnCode
 import io.github.midihl.wastickersimporter.convert.AnimatedWebpEncoder
+import io.github.midihl.wastickersimporter.model.StickerNames
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.currentCoroutineContext
@@ -47,8 +48,10 @@ object StudioMediaImporter {
         try {
             copyInput(context, uri, source)
             val mime = mediaType(context, uri)
-            if (mime == "image/webp" && isAnimatedWebp(source)) {
-                require(source.length() <= AnimatedWebpEncoder.MAX_BYTES && is512Webp(source)) {
+            val header = ByteArray(21)
+            source.inputStream().use { it.read(header) }
+            if (StickerNames.isAnimatedWebp(header)) {
+                require(source.length() <= AnimatedWebpEncoder.MAX_BYTES && AnimatedWebpEncoder.isAnimatedSticker(source.readBytes())) {
                     context.getString(R.string.media_animated_webp_unsupported)
                 }
                 currentCoroutineContext().ensureActive()
@@ -56,7 +59,7 @@ object StudioMediaImporter {
                 resultFile = output
                 copyFileWithCancellation(source, output)
                 ImportedMedia(output.absolutePath, true)
-            } else if (mime.startsWith("video/") || mime == "image/gif") {
+            } else if (mime.startsWith("video/") || mime == "image/gif" || String(header, 0, 3, Charsets.US_ASCII) == "GIF") {
                 val bytes = convertAnimated(source, cacheDir, startSeconds, durationSeconds)
                     ?: throw IllegalArgumentException(context.getString(R.string.media_conversion_failed))
                 currentCoroutineContext().ensureActive()
@@ -66,8 +69,8 @@ object StudioMediaImporter {
                 check(output.length() <= AnimatedWebpEncoder.MAX_BYTES) {
                     context.getString(R.string.media_conversion_failed)
                 }
-                ImportedMedia(output.absolutePath, true)
-            } else if (mime.startsWith("image/")) {
+                ImportedMedia(output.absolutePath, StickerNames.isAnimatedWebp(bytes))
+            } else {
                 val bitmap = decodeStatic(source)
                     ?: throw IllegalArgumentException(context.getString(R.string.media_unsupported))
                 val output = File(directory, "${UUID.randomUUID()}.png")
@@ -80,8 +83,6 @@ object StudioMediaImporter {
                     bitmap.recycle()
                 }
                 ImportedMedia(output.absolutePath, false)
-            } else {
-                throw IllegalArgumentException(context.getString(R.string.media_unsupported))
             }
         } catch (error: CancellationException) {
             resultFile?.delete()
@@ -108,9 +109,21 @@ object StudioMediaImporter {
         }
     }
 
+    fun needsTrim(context: Context, uri: Uri): Boolean {
+        val mime = mediaType(context, uri)
+        return mime.startsWith("video/") || mime == "image/gif"
+    }
+
     private fun mediaType(context: Context, uri: Uri): String {
-        if (uri.scheme != "file") return context.contentResolver.getType(uri)?.lowercase().orEmpty()
-        return when (File(uri.path.orEmpty()).extension.lowercase()) {
+        val declared = runCatching { context.contentResolver.getType(uri) }.getOrNull()
+            ?.substringBefore(';')?.lowercase().orEmpty()
+        if (declared.startsWith("video/") || (declared.startsWith("image/") && declared != "image/*")) return declared
+        val name = if (uri.scheme == "content") runCatching {
+            context.contentResolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)?.use {
+                if (it.moveToFirst()) it.getString(0) else null
+            }
+        }.getOrNull() else null
+        return when ((name ?: uri.lastPathSegment.orEmpty()).substringAfterLast('.').lowercase()) {
             "jpg", "jpeg" -> "image/jpeg"
             "png" -> "image/png"
             "webp" -> "image/webp"
@@ -129,10 +142,10 @@ object StudioMediaImporter {
     private suspend fun copyInput(context: Context, uri: Uri, destination: File) {
         val declaredSize = if (uri.scheme == "file") {
             File(uri.path.orEmpty()).length()
-        } else {
+        } else runCatching {
             context.contentResolver.query(uri, arrayOf(OpenableColumns.SIZE), null, null, null)
                 ?.use { cursor -> if (cursor.moveToFirst()) cursor.getLong(0) else -1L } ?: -1L
-        }
+        }.getOrDefault(-1L)
         require(declaredSize <= MAX_INPUT_BYTES) { context.getString(R.string.media_too_large) }
         val input = if (uri.scheme == "file") {
             File(uri.path.orEmpty()).inputStream()
@@ -153,12 +166,6 @@ object StudioMediaImporter {
                 }
             }
         }
-    }
-
-    private fun is512Webp(file: File): Boolean {
-        val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
-        BitmapFactory.decodeFile(file.absolutePath, bounds)
-        return bounds.outWidth == 512 && bounds.outHeight == 512
     }
 
     private fun decodeStatic(source: File): Bitmap? {
@@ -210,20 +217,11 @@ object StudioMediaImporter {
         }
     }
 
-    private fun isAnimatedWebp(file: File): Boolean {
-        val header = ByteArray(21)
-        file.inputStream().use { if (it.read(header) < header.size) return false }
-        return header.copyOfRange(0, 4).toString(Charsets.US_ASCII) == "RIFF" &&
-            header.copyOfRange(8, 12).toString(Charsets.US_ASCII) == "WEBP" &&
-            header.copyOfRange(12, 16).toString(Charsets.US_ASCII) == "VP8X" &&
-            (header[20].toInt() and 0x02) != 0
-    }
-
     private suspend fun convertAnimated(source: File, workDir: File, start: Float, duration: Float): ByteArray? {
         val pattern = File(workDir, "frame_%03d.png")
         val session = FFmpegKit.executeWithArguments(arrayOf(
             "-y", "-ss", start.toString(), "-t", duration.coerceAtMost(3f).toString(), "-i", source.absolutePath,
-            "-an", "-vf", "fps=$FPS,scale=512:512:force_original_aspect_ratio=decrease,pad=512:512:(ow-iw)/2:(oh-ih)/2:color=0x00000000,format=rgba",
+            "-an", "-vf", "fps=$FPS,scale=512:512:force_original_aspect_ratio=decrease,format=rgba,pad=512:512:(ow-iw)/2:(oh-ih)/2:color=0x00000000",
             "-frames:v", MAX_FRAMES.toString(), "-start_number", "0", pattern.absolutePath
         ))
         currentCoroutineContext().ensureActive()
@@ -243,8 +241,11 @@ object StudioMediaImporter {
             }
             currentCoroutineContext().ensureActive()
             if (frames.isEmpty()) return null
-            return AnimatedWebpEncoder.encodeWithinLimit(frames)
-                ?.takeIf { it.size <= AnimatedWebpEncoder.MAX_BYTES }
+            val context = currentCoroutineContext()
+            return AnimatedWebpEncoder.encodeWithinLimit(frames, intArrayOf(FPS, 10)) {
+                context.ensureActive()
+                false
+            }
         } finally {
             frames.forEach { it.bitmap.recycle() }
             files.forEach { it.delete() }

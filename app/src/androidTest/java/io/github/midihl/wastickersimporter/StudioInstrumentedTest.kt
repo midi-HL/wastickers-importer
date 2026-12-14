@@ -131,23 +131,70 @@ class StudioInstrumentedTest {
     }
 
     @Test
-    fun mixingStaticAndAnimatedStickersIsRejectedInBothOrders() = withFixture { fixture ->
+    fun mixedStickersKeepOrderAndCoverAndExposeSeparateWhatsAppAssets() = withFixture { fixture ->
         val static = fixture.transparentPng("static.png")
         val animated = fixture.animatedWebp()
 
-        listOf(listOf(static, animated), listOf(animated, static)).forEach { images ->
-            expectFailure<IllegalArgumentException> { fixture.save(images) }
-            assertFalse(fixture.packDirectory.exists())
+        listOf(listOf(static, animated), listOf(animated, static)).forEach { pair ->
+            val images = List(6) { pair[it % 2] }
+            val saved = fixture.save(images, trayIndex = 3)
+            val restored = requireNotNull(PackRepository.get(fixture.context, saved.identifier))
+            assertEquals(3, restored.trayIndex)
+            assertEquals(images.map { it == animated }, restored.stickers.map { it.animated })
+            assertTrue(restored.containsAnimation)
+            assertFalse(restored.animatedStickerPack)
+            val parts = WhatsAppImporter.plan(fixture.context, restored).parts
+            assertEquals(2, parts.size)
+            val resolver = fixture.context.contentResolver
+            for (part in parts) {
+                val metadata = StickerContentProvider.AUTHORITY_URI.buildUpon().appendPath(part.identifier).build()
+                requireNotNull(resolver.query(metadata, null, null, null, null)).use { cursor ->
+                    assertTrue(cursor.moveToFirst())
+                    assertEquals(if (part.animatedStickerPack) 1 else 0,
+                        cursor.getInt(cursor.getColumnIndexOrThrow(StickerContentProvider.ANIMATED_STICKER_PACK)))
+                }
+                val list = StickerContentProvider.stickerListUri(part.identifier)
+                requireNotNull(resolver.query(list, null, null, null, null)).use { cursor ->
+                    assertEquals(3, cursor.count)
+                    for (entry in part.stickers) {
+                        assertTrue(cursor.moveToNext())
+                        assertEquals(entry.imageFileName, cursor.getString(0))
+                        val uri = StickerContentProvider.stickerAssetUri(part.identifier, entry.imageFileName)
+                        assertArrayEquals(File(fixture.packDirectory, entry.imageFileName).readBytes(),
+                            resolver.openInputStream(uri)?.use { it.readBytes() })
+                    }
+                }
+                val other = parts.single { it.identifier != part.identifier }.stickers.first()
+                val denied = StickerContentProvider.stickerAssetUri(part.identifier, other.imageFileName)
+                assertTrue(runCatching { resolver.openInputStream(denied)?.use { it.read() } }.getOrNull() == null)
+            }
         }
     }
 
     @Test
-    fun moreThanThirtyStickersIsRejectedBeforeWritingPack() = withFixture { fixture ->
+    fun thirtyOneStickersStayTogetherForStorageAndTelegram() = withFixture { fixture ->
         val image = fixture.transparentPng("repeated.png")
+        val saved = fixture.save(List(31) { image }, trayIndex = 30)
+        val restored = requireNotNull(PackRepository.get(fixture.context, saved.identifier))
+        assertEquals(31, restored.stickerCount)
+        assertEquals(30, restored.trayIndex)
+        assertEquals(listOf(28, 3), WhatsAppImporter.plan(fixture.context, restored).parts.map { it.stickerCount })
+        val intent = runBlocking { TelegramExporter.prepareIntent(fixture.context, restored) }
+        assertEquals(31, intent.clipData!!.itemCount)
+        assertEquals(31, intent.getStringArrayListExtra("STICKER_EMOJIS")!!.size)
+        val session = intent.clipData!!.getItemAt(0).uri.pathSegments.dropLast(1).last()
+        File(fixture.context.cacheDir, "sticker_share/$session").deleteRecursively()
+    }
 
-        expectFailure<IllegalArgumentException> { fixture.save(List(31) { image }) }
-
-        assertFalse(fixture.packDirectory.exists())
+    @Test
+    fun failurePartwayThroughAnEditKeepsTheSavedVersionIntact() = withFixture { fixture ->
+        val image = fixture.transparentPng("original.png")
+        val saved = fixture.save(listOf(image))
+        val before = fixture.packDirectory.list().orEmpty().toSet()
+        val corrupt = File(fixture.directory, "broken.png").apply { writeText("broken") }
+        expectFailure<PackRepository.ImportException> { fixture.save(listOf(image, corrupt)) }
+        assertEquals(saved, PackRepository.get(fixture.context, saved.identifier))
+        assertEquals(before, fixture.packDirectory.list().orEmpty().toSet())
     }
 
     @Test
@@ -288,8 +335,9 @@ class StudioInstrumentedTest {
             try {
                 val result = PackRepository.materialize(fixture.context, parsed, "$size-${fixture.packId}".toByteArray())
                 created += result.manifests.map { it.identifier }
-                assertEquals(expected, result.manifests.map { it.stickerCount })
-                assertEquals(size, result.manifests.sumOf { it.stickerCount })
+                val original = result.manifests.single()
+                assertEquals(size, original.stickerCount)
+                assertEquals(expected, WhatsAppImporter.plan(fixture.context, original).parts.map { it.stickerCount })
             } finally {
                 created.forEach { PackRepository.delete(fixture.context, it) }
             }

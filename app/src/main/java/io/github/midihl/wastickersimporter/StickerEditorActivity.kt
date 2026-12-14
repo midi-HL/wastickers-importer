@@ -35,6 +35,7 @@ import java.io.File
 import java.security.MessageDigest
 import java.util.UUID
 import java.util.concurrent.Executors
+import kotlin.math.roundToInt
 
 class StickerEditorActivity : BaseActivity() {
     companion object {
@@ -76,7 +77,8 @@ class StickerEditorActivity : BaseActivity() {
         super.onCreate(savedInstanceState)
         val input = intent.getStringExtra("input_path")?.let { File(it) }
         if (input == null || !isPrivate(input)) { finish(); return }
-        val key = MessageDigest.getInstance("SHA-256").digest(input.absolutePath.toByteArray()).joinToString("") { "%02x".format(it) }
+        val draftId = intent.getStringExtra("editor_draft_id") ?: input.absolutePath
+        val key = MessageDigest.getInstance("SHA-256").digest(draftId.toByteArray()).joinToString("") { "%02x".format(it) }
         draft = File(filesDir, "editor_drafts/$key.png")
         color = tone(com.google.android.material.R.attr.colorPrimary)
         window.setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE)
@@ -183,11 +185,7 @@ class StickerEditorActivity : BaseActivity() {
         panel.addView(controlsScroll, LinearLayout.LayoutParams(-1, dp(192)))
         applyRow = LinearLayout(this)
         actionButton(applyRow, R.string.editor_cancel, false) { canvas.cancel(); closeTool() }
-        actionButton(applyRow, R.string.editor_apply, true) {
-            if (previewRunning) return@actionButton
-            if (canvas.apply()) { dirty = true; closeTool(); persistDraft() }
-            else Toast.makeText(this, if (canvas.tool == StickerCanvasView.Tool.TEXT) R.string.editor_text_empty else R.string.editor_select_first, Toast.LENGTH_SHORT).show()
-        }
+        actionButton(applyRow, R.string.editor_apply, true) { applyTool() }
         panel.addView(applyRow)
         workspace.addOnLayoutChangeListener { _, _, _, _, _, _, _, _, _ -> updateWorkspace() }
         canvas.onHistoryChanged = { refresh() }
@@ -280,7 +278,20 @@ class StickerEditorActivity : BaseActivity() {
         }
     }
 
+    private fun applyTool(): Boolean {
+        if (previewRunning) return false
+        if (!canvas.apply()) {
+            val message = if (canvas.tool == StickerCanvasView.Tool.TEXT) R.string.editor_text_empty else R.string.editor_select_first
+            Toast.makeText(this, message, Toast.LENGTH_SHORT).show()
+            return false
+        }
+        dirty = true
+        closeTool()
+        persistDraft()
+        return true
+    }
     private fun closeTool() {
+        canvas.onTextScaled = null
         pendingPreview = null; previewRevision++; previewSession++
         (getSystemService(INPUT_METHOD_SERVICE) as InputMethodManager).hideSoftInputFromWindow(controls.windowToken, 0)
         controls.clearFocus(); controls.removeAllViews()
@@ -290,7 +301,7 @@ class StickerEditorActivity : BaseActivity() {
         if (!::applyRow.isInitialized) return
         undoButton.isEnabled = loaded && !busy && canvas.canUndo
         redoButton.isEnabled = loaded && !busy && canvas.canRedo
-        saveButton.isEnabled = loaded && !busy && !canvas.inTransaction
+        saveButton.isEnabled = loaded && !busy && !previewRunning && !canvas.isDirectManipulation
         canvas.isEnabled = loaded && !busy
         progress.visibility = if (busy || !loaded || previewRunning) View.VISIBLE else View.GONE
         if (applyRow.childCount > 1) applyRow.getChildAt(1).isEnabled = loaded && !busy && !previewRunning
@@ -332,26 +343,28 @@ class StickerEditorActivity : BaseActivity() {
         super.onConfigurationChanged(newConfig)
         workspace.post { updateWorkspace() }
     }
-    private fun label(text: Int) {
+    private fun label(resource: Int) {
         controls.addView(TextView(this).apply {
-            setText(text); textSize = 12f; setTextColor(tone(com.google.android.material.R.attr.colorOnSurfaceVariant))
+            setText(resource); textSize = 12f; setTextColor(tone(com.google.android.material.R.attr.colorOnSurfaceVariant))
             setPadding(0, dp(6), 0, dp(6))
         })
     }
-    private fun slider(title: Int, from: Float, to: Float, initial: Float, suffix: String = "", update: (Float) -> Unit) {
+    private fun slider(title: Int, from: Float, to: Float, initial: Float, suffix: String = "", update: (Float) -> Unit): Slider {
         val row = LinearLayout(this).apply { gravity = Gravity.CENTER_VERTICAL; setPadding(0, dp(4), 0, 0) }
         row.addView(TextView(this).apply { setText(title); textSize = 14f }, LinearLayout.LayoutParams(0, -2, 1f))
-        val value = TextView(this).apply { text = "${initial.toInt()}$suffix"; textSize = 14f; setTextColor(tone(com.google.android.material.R.attr.colorPrimary)) }
-        row.addView(value); controls.addView(row)
-        controls.addView(Slider(this).apply {
+        val display = TextView(this).apply { text = "${initial.toInt()}$suffix"; textSize = 14f; setTextColor(tone(com.google.android.material.R.attr.colorPrimary)) }
+        row.addView(display); controls.addView(row)
+        val slider = Slider(this).apply {
             valueFrom = from; valueTo = to; stepSize = 1f; this.value = initial
             contentDescription = getString(title)
             setLabelFormatter { "${it.toInt()}$suffix" }
             addOnChangeListener { _, amount, fromUser ->
-                value.text = "${amount.toInt()}$suffix"
+                display.text = "${amount.toInt()}$suffix"
                 if (fromUser) update(amount)
             }
-        }, LinearLayout.LayoutParams(-1, dp(42)))
+        }
+        controls.addView(slider, LinearLayout.LayoutParams(-1, dp(48)))
+        return slider
     }
     private fun colorPicker(initial: Int = color, update: (Int) -> Unit) {
         val names = intArrayOf(R.string.editor_white, R.string.editor_black, R.string.editor_red, R.string.editor_yellow, R.string.editor_green, R.string.editor_blue, R.string.editor_purple, R.string.editor_pink)
@@ -419,7 +432,8 @@ class StickerEditorActivity : BaseActivity() {
         }
         layout.addView(input); controls.addView(layout, LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(4) })
         canvas.textSizePx = 64f; canvas.textColor = color
-        slider(R.string.editor_font_size, 12f, 160f, 64f) { canvas.textSizePx = it }
+        val fontSize = slider(R.string.editor_font_size, 12f, 200f, 64f) { canvas.textSizePx = it }
+        canvas.onTextScaled = { fontSize.value = it.roundToInt().toFloat() }
         colorPicker { canvas.textColor = it }
         if (focus) input.post {
             input.requestFocus()
@@ -467,7 +481,8 @@ class StickerEditorActivity : BaseActivity() {
     override fun onPause() { persistDraft(); super.onPause() }
     override fun onSaveInstanceState(outState: Bundle) { persistDraft(); super.onSaveInstanceState(outState) }
     private fun save() {
-        if (busy || !loaded || canvas.inTransaction) return
+        if (busy || !loaded || previewRunning || canvas.isDirectManipulation) return
+        if (canvas.inTransaction && !applyTool()) return
         busy = true; refresh()
         val image = canvas.snapshot()
         val output = File(filesDir, "editor_outputs/${UUID.randomUUID()}.png")

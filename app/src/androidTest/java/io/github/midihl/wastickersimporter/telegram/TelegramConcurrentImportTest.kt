@@ -47,7 +47,7 @@ class TelegramConcurrentImportTest {
         }
     }
 
-    @Test fun twoPacksFetchDownloadConvertSplitAndReimportWithoutOrderOrVersionDrift() = runBlocking {
+    @Test fun twoPacksRemainWholeAndReimportWithoutOrderOrVersionDrift() = runBlocking {
         val context = FixtureContext()
         val bytes = List(33) { image(it + 1) }
         val barrier = CyclicBarrier(2)
@@ -59,11 +59,11 @@ class TelegramConcurrentImportTest {
                 val b = async(Dispatchers.Default) { TelegramImportCoordinator(context, "", pool, client = sourceB).fetchAndImport("fixture_b") {} }
                 val resultA = withTimeout(30_000) { a.await() }
                 val resultB = b.await()
-                assertEquals(listOf(30, 3), resultA.manifests.map { it.stickerCount })
+                assertEquals(33, resultA.manifests.single().stickerCount)
                 assertEquals(3, resultB.manifests.single().stickerCount)
                 assertTrue(sourceA.peak.get() <= 2)
                 assertTrue(sourceB.peak.get() <= 2)
-                assertEquals(3, PackRepository.manifests(context).size)
+                assertEquals(2, PackRepository.manifests(context).size)
                 val digest = MessageDigest.getInstance("SHA-256")
                 bytes.forEach { digest.update(it) }
                 assertEquals(digest.digest().joinToString("") { "%02x".format(it) }.take(12), resultA.sourceHash)
@@ -79,7 +79,7 @@ class TelegramConcurrentImportTest {
                 assertEquals("My custom name", again.manifests.first().name)
                 assertEquals("My author", again.manifests.first().publisher)
                 assertEquals("2", again.manifests.first().imageDataVersion)
-                assertEquals(3, PackRepository.manifests(context).size)
+                assertEquals(2, PackRepository.manifests(context).size)
                 assertTrue(File(context.cacheDir, "telegram").listFiles().orEmpty().isEmpty())
             } finally { context.root.deleteRecursively() }
         }

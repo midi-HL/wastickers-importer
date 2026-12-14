@@ -1,101 +1,93 @@
 #include <jni.h>
-#include <android/log.h>
-#include <stdlib.h>
-#include <string.h>
+#include <stdint.h>
+#include "webp/demux.h"
 #include "webp/encode.h"
 #include "webp/mux.h"
 
-#define LOG_TAG "wastickers-webp-jni"
-#define LOGE(...) __android_log_print(ANDROID_LOG_ERROR, LOG_TAG, __VA_ARGS__)
-
-/*
- * Minimal JNI wrapper over libwebp's WebPAnimEncoder. The Kotlin converter uses
- * APNG4Android's muxer for normal animation encoding; this native library keeps
- * the documented libwebp animation encoder available for alpha-quality paths.
- */
 JNIEXPORT jbyteArray JNICALL
 Java_io_github_midihl_wastickersimporter_convert_AnimatedWebpEncoder_nativeEncode(
         JNIEnv *env, jclass clazz, jint width, jint height, jint quality,
-        jintArray jpixels, jintArray jdurations, jint frameCount) {
+        jobjectArray frames, jintArray durations) {
     (void) clazz;
-    if (frameCount <= 0 || jpixels == NULL || jdurations == NULL) return NULL;
-    jint *pixels = (*env)->GetIntArrayElements(env, jpixels, NULL);
-    jint *durations = (*env)->GetIntArrayElements(env, jdurations, NULL);
-    if (pixels == NULL || durations == NULL) return NULL;
+    if (!frames || !durations || width <= 0 || height <= 0 || width > 512 || height > 512) return NULL;
+    const jsize count = (*env)->GetArrayLength(env, frames);
+    if (count == 0 || count != (*env)->GetArrayLength(env, durations)) return NULL;
+    jclass bitmap = (*env)->FindClass(env, "android/graphics/Bitmap");
+    if (!bitmap) return NULL;
+    jmethodID read_pixels = (*env)->GetMethodID(env, bitmap, "getPixels", "([IIIIIII)V");
+    if (!read_pixels) return NULL;
+    jintArray pixels = (*env)->NewIntArray(env, width * height);
+    if (!pixels) return NULL;
 
     WebPAnimEncoderOptions options;
-    if (!WebPAnimEncoderOptionsInit(&options)) {
-        (*env)->ReleaseIntArrayElements(env, jpixels, pixels, JNI_ABORT);
-        (*env)->ReleaseIntArrayElements(env, jdurations, durations, JNI_ABORT);
-        return NULL;
-    }
+    WebPConfig config;
+    WebPPicture picture;
+    if (!WebPAnimEncoderOptionsInit(&options) || !WebPPictureInit(&picture) ||
+        !WebPConfigPreset(&config, WEBP_PRESET_DEFAULT, (float) quality)) return NULL;
     options.minimize_size = 1;
     options.allow_mixed = 1;
+    options.anim_params.bgcolor = 0;
     WebPAnimEncoder *encoder = WebPAnimEncoderNew(width, height, &options);
-    if (encoder == NULL) {
-        (*env)->ReleaseIntArrayElements(env, jpixels, pixels, JNI_ABORT);
-        (*env)->ReleaseIntArrayElements(env, jdurations, durations, JNI_ABORT);
-        return NULL;
-    }
-
-    WebPConfig config;
-    if (!WebPConfigPreset(&config, WEBP_PRESET_DEFAULT, (float) quality)) {
-        WebPAnimEncoderDelete(encoder);
-        (*env)->ReleaseIntArrayElements(env, jpixels, pixels, JNI_ABORT);
-        (*env)->ReleaseIntArrayElements(env, jdurations, durations, JNI_ABORT);
-        return NULL;
-    }
-    config.lossless = 0;
-    config.alpha_quality = 100;
-    config.exact = 0;
-    config.method = 4;
-
-    WebPPicture picture;
-    if (!WebPPictureInit(&picture)) {
-        WebPAnimEncoderDelete(encoder);
-        (*env)->ReleaseIntArrayElements(env, jpixels, pixels, JNI_ABORT);
-        (*env)->ReleaseIntArrayElements(env, jdurations, durations, JNI_ABORT);
-        return NULL;
-    }
+    if (!encoder) return NULL;
     picture.width = width;
     picture.height = height;
     picture.use_argb = 1;
-    if (!WebPPictureImportBGRA(&picture, (const uint8_t *) pixels, width * 4)) {
-        WebPAnimEncoderDelete(encoder);
-        (*env)->ReleaseIntArrayElements(env, jpixels, pixels, JNI_ABORT);
-        (*env)->ReleaseIntArrayElements(env, jdurations, durations, JNI_ABORT);
-        return NULL;
-    }
-    picture.use_argb = 0;
-
+    int ok = WebPPictureAlloc(&picture);
     int timestamp = 0;
-    int ok = 1;
-    size_t frameSize = (size_t) width * (size_t) height;
-    for (int frame = 0; frame < frameCount && ok; frame++) {
-        if (frame > 0 && !WebPPictureImportBGRA(
-                &picture, (const uint8_t *) (pixels + frame * frameSize), width * 4)) {
-            ok = 0;
-            break;
-        }
+    for (jsize index = 0; index < count && ok; ++index) {
+        jobject frame = (*env)->GetObjectArrayElement(env, frames, index);
+        if (!frame) { ok = 0; break; }
+        (*env)->CallVoidMethod(env, frame, read_pixels, pixels, 0, width, 0, 0, width, height);
+        (*env)->DeleteLocalRef(env, frame);
+        if ((*env)->ExceptionCheck(env)) { ok = 0; break; }
+        (*env)->GetIntArrayRegion(env, pixels, 0, width * height, (jint *) picture.argb);
+        jint duration;
+        (*env)->GetIntArrayRegion(env, durations, index, 1, &duration);
+        if (duration < 1 || duration > INT32_MAX - timestamp) { ok = 0; break; }
         ok = WebPAnimEncoderAdd(encoder, &picture, timestamp, &config);
-        timestamp += durations[frame];
+        timestamp += duration;
     }
     WebPPictureFree(&picture);
-    if (ok) ok = WebPAnimEncoderAdd(encoder, NULL, timestamp, NULL);
     WebPData output;
     WebPDataInit(&output);
-    if (ok) ok = WebPAnimEncoderAssemble(encoder, &output);
+    if (ok) ok = WebPAnimEncoderAdd(encoder, NULL, timestamp, NULL) && WebPAnimEncoderAssemble(encoder, &output);
     WebPAnimEncoderDelete(encoder);
-    (*env)->ReleaseIntArrayElements(env, jpixels, pixels, JNI_ABORT);
-    (*env)->ReleaseIntArrayElements(env, jdurations, durations, JNI_ABORT);
-    if (!ok) {
-        WebPDataClear(&output);
-        return NULL;
-    }
-    jbyteArray result = (*env)->NewByteArray(env, (jsize) output.size);
-    if (result != NULL) {
-        (*env)->SetByteArrayRegion(env, result, 0, (jsize) output.size, (const jbyte *) output.bytes);
+    jbyteArray result = NULL;
+    if (ok && output.size <= INT32_MAX) {
+        result = (*env)->NewByteArray(env, (jsize) output.size);
+        if (result) (*env)->SetByteArrayRegion(env, result, 0, (jsize) output.size, (const jbyte *) output.bytes);
     }
     WebPDataClear(&output);
     return result;
+}
+
+JNIEXPORT jboolean JNICALL
+Java_io_github_midihl_wastickersimporter_convert_AnimatedWebpEncoder_nativeReadSticker(
+        JNIEnv *env, jclass clazz, jbyteArray input, jintArray pixels) {
+    (void) clazz;
+    if (!input || (pixels && (*env)->GetArrayLength(env, pixels) != 512 * 512)) return JNI_FALSE;
+    const jsize length = (*env)->GetArrayLength(env, input);
+    if (length <= 0 || length > 500 * 1024) return JNI_FALSE;
+    jbyte *bytes = (*env)->GetByteArrayElements(env, input, NULL);
+    if (!bytes) return JNI_FALSE;
+    WebPData data = {(const uint8_t *) bytes, (size_t) length};
+    WebPDemuxer *demux = WebPDemux(&data);
+    int ok = demux && WebPDemuxGetI(demux, WEBP_FF_CANVAS_WIDTH) == 512 &&
+             WebPDemuxGetI(demux, WEBP_FF_CANVAS_HEIGHT) == 512 &&
+             (WebPDemuxGetI(demux, WEBP_FF_FORMAT_FLAGS) & ANIMATION_FLAG) &&
+             WebPDemuxGetI(demux, WEBP_FF_FRAME_COUNT) > 0;
+    WebPDemuxDelete(demux);
+    if (ok && pixels) {
+        WebPAnimDecoderOptions options;
+        ok = WebPAnimDecoderOptionsInit(&options);
+        options.color_mode = MODE_BGRA;
+        WebPAnimDecoder *decoder = ok ? WebPAnimDecoderNew(&data, &options) : NULL;
+        uint8_t *frame = NULL;
+        int timestamp;
+        ok = decoder && WebPAnimDecoderGetNext(decoder, &frame, &timestamp);
+        if (ok) (*env)->SetIntArrayRegion(env, pixels, 0, 512 * 512, (const jint *) frame);
+        WebPAnimDecoderDelete(decoder);
+    }
+    (*env)->ReleaseByteArrayElements(env, input, bytes, JNI_ABORT);
+    return ok ? JNI_TRUE : JNI_FALSE;
 }

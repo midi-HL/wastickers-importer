@@ -1,6 +1,7 @@
 package io.github.midihl.wastickersimporter
 
 import io.github.midihl.wastickersimporter.model.StickerNames
+import io.github.midihl.wastickersimporter.model.StickerMetadata
 import io.github.midihl.wastickersimporter.model.WastickersFormat
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNotNull
@@ -79,6 +80,16 @@ class WastickersFormatTest {
         assertEquals(2, parsed.stickers.size)
     }
 
+    @Test fun pngOnlyArchiveWithoutATrayKeepsAllImages() {
+        for (count in listOf(1, 3, 31)) {
+            val entries = linkedMapOf<String, ByteArray>()
+            repeat(count) { entries["$it.png"] = pngHeader(512, 512) }
+            val parsed = WastickersFormat.parse(zip(entries).inputStream(), "photos")
+            assertEquals(entries.keys.toList(), parsed.stickers.map { it.originalName })
+            assertEquals(null, parsed.trayIconBytes)
+        }
+    }
+
     @Test
     fun brokenZipReportsParseException() {
         val result = runCatching {
@@ -106,5 +117,12 @@ class WastickersFormatTest {
         "VP8X".forEachIndexed { i, c -> bytes[12 + i] = c.code.toByte() }
         bytes[20] = 0x02
         assertTrue(StickerNames.isAnimatedWebp(bytes))
+    }
+
+    @Test fun emojiNamesKeepEmojiGraphemesAndIgnoreOrdinarySymbols() {
+        assertEquals(listOf("👍🏽", "👨‍👩‍👧‍👦", "🇲🇾"),
+            StickerNames.emojisFromFileName("👍🏽👨‍👩‍👧‍👦🇲🇾.webp"))
+        assertEquals(listOf("😀"), StickerNames.emojisFromFileName("↔→©®!file.webp"))
+        assertEquals(listOf("🇨🇳", "🇲🇾"), StickerMetadata.apiEmojis("🇨🇳🇲🇾"))
     }
 }

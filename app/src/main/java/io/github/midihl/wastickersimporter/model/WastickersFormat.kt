@@ -3,7 +3,6 @@ package io.github.midihl.wastickersimporter.model
 import java.io.ByteArrayInputStream
 import java.io.ByteArrayOutputStream
 import java.io.InputStream
-import java.util.zip.ZipEntry
 import java.util.zip.ZipInputStream
 
 object WastickersFormat {
@@ -39,18 +38,16 @@ object WastickersFormat {
         var title: String? = null
         var author: String? = null
         val pngs = ArrayList<ZipEntryData>()
-        val images = ArrayList<ZipEntryData>()
         for (entry in entries) {
             val lower = entry.name.lowercase()
             when {
                 lower == "title.txt" -> title = firstLine(entry.bytes)
                 lower == "author.txt" -> author = firstLine(entry.bytes)
                 lower.endsWith(".png") -> pngs += entry
-                lower.endsWith(".webp") || lower.endsWith(".png") -> images += entry
             }
         }
         // Preserve ZIP entry order for both WebP and non-tray PNG stickers.
-        val tray = chooseTray(pngs)
+        val tray = if (pngs.size == 1 && entries.none { it.name.endsWith(".webp", ignoreCase = true) }) null else chooseTray(pngs)
         val stickerCandidates = entries.filter {
             val lower = it.name.lowercase()
             (lower.endsWith(".webp") || lower.endsWith(".png")) && it !== tray
@@ -87,10 +84,9 @@ object WastickersFormat {
         return base.substringBeforeLast('.', base).ifBlank { "Sticker Pack" }
     }
 
-    /** Smallest PNG by pixel area wins; ties and failures keep the first ZIP entry. */
     fun chooseTray(pngs: List<ZipEntryData>): ZipEntryData? {
-        if (pngs.isEmpty()) return null
-        return pngs.minByOrNull { pngSize(it.bytes).let { (w, h) -> w.toLong() * h } } ?: pngs.first()
+        pngs.firstOrNull { it.name.lowercase() in setOf("tray.png", "tray_icon.png", "trayicon.png") }?.let { return it }
+        return pngs.singleOrNull { pngSize(it.bytes) == (96 to 96) }
     }
 
     private fun pngSize(bytes: ByteArray): Pair<Int, Int> {

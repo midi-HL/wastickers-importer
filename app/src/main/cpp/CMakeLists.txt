@@ -26,5 +26,5 @@ add_subdirectory(${LIBWEBP_DIR} ${CMAKE_BINARY_DIR}/libwebp)
 
 add_library(wastickers_webp_jni SHARED wastickers_webp_jni.c)
 target_include_directories(wastickers_webp_jni PRIVATE ${LIBWEBP_DIR}/src)
-target_link_libraries(wastickers_webp_jni webp libwebpmux log)
+target_link_libraries(wastickers_webp_jni webp libwebpmux webpdemux)
 

@@ -267,13 +267,14 @@ class StudioUiTest {
     }
 
     @Test
-    fun splitArchiveImportReturnsToTheVisibleLibrary() = withFixture { fixture ->
-        val archive = fixture.createSplitArchive()
+    fun largeArchiveOpensOnePreviewAndReturnsToTheLibrary() = withFixture { fixture ->
+        val archive = fixture.createLargeArchive()
         val main = instrumentation.startActivitySync(
             Intent(fixture.context, MainActivity::class.java)
                 .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_MULTIPLE_TASK)
         ) as MainActivity
         fixture.track(main)
+        val monitor = instrumentation.addMonitor(PreviewActivity::class.java.name, null, false)
         onMain {
             main.findViewById<com.google.android.material.bottomnavigation.BottomNavigationView>(R.id.main_navigation)
                 .selectedItemId = R.id.nav_import
@@ -284,7 +285,17 @@ class StudioUiTest {
                 putExtra(Intent.EXTRA_TITLE, "split.wastickers")
             })
         }
-        await("拆包导入成功后应回到可见的贴纸库") {
+        val preview = try {
+            instrumentation.waitForMonitorWithTimeout(monitor, TIMEOUT_MS) as? PreviewActivity
+                ?: throw AssertionError("大包导入应打开一个预览页")
+        } finally { instrumentation.removeMonitor(monitor) }
+        fixture.track(preview)
+        assertEquals(fixture.importedPackIds.single(), preview.intent.getStringExtra(PreviewActivity.EXTRA_IDENTIFIER))
+        onMain {
+            assertEquals(31, preview.findViewById<androidx.recyclerview.widget.RecyclerView>(R.id.sticker_grid).adapter!!.itemCount)
+            preview.finish()
+        }
+        await("关闭预览后应回到可见的贴纸库") {
             var ready = false
             onMain {
                 val navigation = main.findViewById<com.google.android.material.bottomnavigation.BottomNavigationView>(R.id.main_navigation)
@@ -295,7 +306,7 @@ class StudioUiTest {
             }
             ready
         }
-        assertEquals(listOf(28, 3), fixture.importedPackIds.map { PackRepository.get(fixture.context, it)!!.stickerCount })
+        assertEquals(listOf(31), fixture.importedPackIds.map { PackRepository.get(fixture.context, it)!!.stickerCount })
     }
 
     @Test
@@ -435,7 +446,7 @@ class StudioUiTest {
             return file
         }
 
-        fun createSplitArchive(): File {
+        fun createLargeArchive(): File {
             val source = createPhoto().readBytes()
             val tray = java.io.ByteArrayOutputStream().use { stream ->
                 val bitmap = Bitmap.createBitmap(96, 96, Bitmap.Config.ARGB_8888)
@@ -456,9 +467,7 @@ class StudioUiTest {
                 repeat(31) { index -> entry("sticker_$index.png", source) }
             }
             val hash = io.github.midihl.wastickersimporter.model.StickerNames.shortHash(archive.readBytes())
-            importedPackIds += (1..2).map { part ->
-                io.github.midihl.wastickersimporter.model.StickerNames.identifier(packId, hash, "-part${part}of2")
-            }
+            importedPackIds += io.github.midihl.wastickersimporter.model.StickerNames.identifier(packId, hash)
             assertTrue(importedPackIds.none { PackRepository.packDir(context, it).exists() })
             return archive
         }

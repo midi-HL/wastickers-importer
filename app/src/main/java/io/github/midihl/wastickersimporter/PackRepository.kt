@@ -7,6 +7,7 @@ import android.graphics.Canvas
 import android.graphics.Color
 import android.graphics.Paint
 import android.os.Build
+import io.github.midihl.wastickersimporter.convert.AnimatedWebpEncoder
 import io.github.midihl.wastickersimporter.model.PackManifest
 import io.github.midihl.wastickersimporter.model.ParsedPack
 import io.github.midihl.wastickersimporter.model.RawSticker
@@ -17,8 +18,8 @@ import org.json.JSONArray
 import org.json.JSONObject
 import java.io.ByteArrayOutputStream
 import java.io.File
-import java.io.FileOutputStream
-import java.io.InputStream
+import java.security.MessageDigest
+import java.util.UUID
 
 /**
  * Materializes packs into internal storage. Every pack directory owns a `manifest.json`;
@@ -26,9 +27,6 @@ import java.io.InputStream
  */
 object PackRepository {
     private const val MANIFEST = "manifest.json"
-    private const val TRAY = "tray.png"
-    private const val STICKER_LIMIT = 30
-    private const val MIN_STICKERS = 3
     private const val STATIC_LIMIT = 100 * 1024
     private const val ANIMATED_LIMIT = 500 * 1024
     private const val TRAY_LIMIT = 50 * 1024
@@ -48,8 +46,11 @@ object PackRepository {
         .mapNotNull { runCatching { readManifest(it) }.getOrNull() }
         .sortedBy { it.name }
 
-    fun get(context: Context, identifier: String): PackManifest? =
-        manifests(context).firstOrNull { it.identifier == identifier }
+    fun get(context: Context, identifier: String): PackManifest? {
+        if (!identifier.matches(Regex("[A-Za-z0-9_-][A-Za-z0-9._-]{0,127}"))) return null
+        return runCatching { readManifest(packDir(context, identifier)) }.getOrNull()
+            ?.takeIf { it.identifier == identifier }
+    }
 
     @Synchronized
     fun updateMetadata(context: Context, identifier: String, name: String, publisher: String): PackManifest? {
@@ -68,19 +69,30 @@ object PackRepository {
     }
 
     /** Copy source URI to internal storage first, then parse and convert from the stable copy. */
-    @Synchronized
     fun importFromUri(context: Context, uri: android.net.Uri, suggestedName: String): ImportResult {
-        val cache = File(context.cacheDir, "incoming.wastickers")
-        context.contentResolver.openInputStream(uri)?.use { input: InputStream ->
-            FileOutputStream(cache).use { output -> input.copyTo(output) }
-        } ?: throw ImportException("无法读取所选文件，请重新选择或换用系统分享")
+        val cache = File.createTempFile("incoming-", ".wastickers", context.cacheDir)
         try {
+            val digest = MessageDigest.getInstance("SHA-256")
+            context.contentResolver.openInputStream(uri)?.use { input ->
+                cache.outputStream().use { output ->
+                    val buffer = ByteArray(16384)
+                    var size = 0L
+                    while (true) {
+                        val count = input.read(buffer)
+                        if (count < 0) break
+                        size += count
+                        if (size > WastickersFormat.MAX_BYTES) throw ImportException(context.getString(R.string.archive_too_large))
+                        digest.update(buffer, 0, count)
+                        output.write(buffer, 0, count)
+                    }
+                }
+            } ?: throw ImportException(context.getString(R.string.archive_invalid))
             val parsed = try {
                 WastickersFormat.parse(cache.inputStream(), suggestedName)
-            } catch (e: WastickersFormat.ParseException) {
-                throw ImportException(e.message ?: "解析失败", e)
+            } catch (error: WastickersFormat.ParseException) {
+                throw ImportException(context.getString(R.string.archive_invalid), error)
             }
-            return materialize(context, parsed, cache.readBytes())
+            return importPack(context, parsed, StickerNames.digestPrefix(digest.digest()))
         } finally {
             cache.delete()
         }
@@ -90,153 +102,129 @@ object PackRepository {
     fun materialize(
         context: Context,
         parsed: ParsedPack,
-        sourceBytes: ByteArray,
+        sourceBytes: ByteArray
+    ): ImportResult = importPack(context, parsed, StickerNames.shortHash(sourceBytes))
+
+    @Synchronized
+    fun importPack(
+        context: Context,
+        parsed: ParsedPack,
+        sourceHash: String,
+        telegramShortName: String = "",
         emojiResolver: (String) -> List<String> = { name -> StickerNames.emojisFromFileName(name) }
     ): ImportResult {
-        val sourceHash = StickerNames.shortHash(sourceBytes)
-        val warnings = mutableListOf<String>()
-        val trayBytes = makeTray(parsed)
-        val animated = parsed.stickers.any { it.isAnimatedWebp }
-        val converted = ArrayList<Pair<String, ByteArray>>()
-        parsed.stickers.forEachIndexed { index, raw ->
-            val result = normalizeSticker(context, raw, animated, index + 1, warnings)
-            if (result != null) converted += result
+        val telegram = telegramShortName.isNotEmpty()
+        val old = if (telegram) manifests(context).filter {
+            it.sourceType == "telegram" && it.telegramShortName.equals(telegramShortName, ignoreCase = true)
+        } else emptyList()
+        val prior = old.minByOrNull { it.partIndex }
+        val id = StickerNames.identifier(telegramShortName.ifEmpty { parsed.name }, sourceHash)
+        val title = prior?.name?.removeSuffix(" (1/${prior.partCount})") ?: parsed.name
+        val source = PackManifest(
+            id, StickerNames.truncateField(title, context.getString(R.string.studio_default_name)),
+            StickerNames.truncateField(prior?.publisher ?: parsed.publisher, "Unknown"), "", stickers = emptyList(),
+            sourceHash = sourceHash, sourceType = if (telegram) "telegram" else "file",
+            telegramShortName = telegramShortName, fetchedAt = if (telegram) System.currentTimeMillis() else 0L,
+            groupId = id
+        )
+        val result = store(context, source, get(context, id) ?: prior, parsed.stickers.size, parsed.trayIconBytes) { index ->
+            val raw = parsed.stickers[index]
+            raw to emojiResolver(raw.originalName)
         }
-        if (converted.isEmpty()) {
-            throw ImportException("包内没有有效贴纸")
-        }
-        val chunks = converted.chunked(STICKER_LIMIT).toMutableList()
-        if (chunks.size > 1 && chunks.last().size < MIN_STICKERS) {
-            val last = chunks.removeAt(chunks.lastIndex)
-            val previous = chunks.removeAt(chunks.lastIndex)
-            val needed = MIN_STICKERS - last.size
-            chunks += previous.dropLast(needed)
-            chunks += previous.takeLast(needed) + last
-        }
-        val totalParts = chunks.size
-        if (totalParts > 1) warnings += context.getString(R.string.import_split_notice, converted.size, totalParts)
-        val manifests = chunks.mapIndexed { part, chunk ->
-            val suffix = if (totalParts > 1) "-part${part + 1}of$totalParts" else ""
-            val name = if (totalParts > 1) "${parsed.name} (${part + 1}/$totalParts)" else parsed.name
-            val identifier = StickerNames.identifier(parsed.name, sourceHash, suffix)
-            val dir = packDir(context, identifier)
-            if (!dir.exists() && !dir.mkdirs()) throw ImportException("无法创建贴纸包目录")
-            val stickers = ArrayList<StickerEntry>()
-            for ((i, pair) in chunk.withIndex()) {
-                val fileName = String.format("sticker_%03d.webp", i + 1)
-                File(dir, fileName).writeBytes(pair.second)
-                stickers += StickerEntry(fileName, emojiResolver(pair.first), "", pair.second.size.toLong())
-            }
-            File(dir, TRAY).writeBytes(trayBytes)
-            val manifest = PackManifest(
-                identifier = identifier,
-                name = StickerNames.truncateField(name, "Sticker Pack"),
-                publisher = StickerNames.truncateField(parsed.publisher, "Unknown"),
-                trayImageFile = TRAY,
-                imageDataVersion = "1",
-                animatedStickerPack = animated,
-                stickers = stickers,
-                sourceHash = sourceHash,
-                sourceType = "file",
-                groupId = identifier,
-                partIndex = part,
-                partCount = totalParts
-            )
-            writeManifest(dir, manifest)
-            manifest
-        }
-        return ImportResult(manifests, warnings)
+        old.filter { it.identifier != id }.forEach { delete(context, it.identifier) }
+        return result
     }
 
     /** Save a creator draft as a new version. Existing assets are retained until manifest commit. */
     @Synchronized
     fun saveStudio(context: Context, existingId: String?, name: String, publisher: String,
                    images: List<Pair<File, List<String>>>, trayIndex: Int = 0): PackManifest {
-        require(images.size in 1..30) { context.getString(R.string.studio_limit) }
-        val raws = images.map { (file, _) ->
-            require(file.isFile && file.length() <= 8 * 1024 * 1024) { context.getString(R.string.studio_bad_image) }
-            val bytes = file.readBytes()
-            RawSticker(file.name, bytes, StickerNames.isAnimatedWebp(bytes))
-        }
-        require(raws.all { it.isAnimatedWebp } || raws.none { it.isAnimatedWebp }) {
-            context.getString(R.string.studio_mixed)
-        }
-        val animated = raws.first().isAnimatedWebp
-        val warnings = mutableListOf<String>()
-        val converted = raws.mapIndexed { index, raw ->
-            normalizeSticker(context, raw, animated, index + 1, warnings)?.second
-                ?: throw ImportException(warnings.lastOrNull() ?: context.getString(R.string.studio_bad_image))
-        }
+        require(images.isNotEmpty()) { context.getString(R.string.studio_empty) }
         val previous = existingId?.let { get(context, it) }
         val id = previous?.identifier ?: existingId?.takeIf { it.matches(Regex("studio-[A-Za-z0-9-]{1,80}")) }
-            ?: "studio-${java.util.UUID.randomUUID()}"
-        val dir = packDir(context, id).apply { mkdirs() }
-        val revision = java.util.UUID.randomUUID().toString().take(8)
+            ?: "studio-${UUID.randomUUID()}"
+        val keepCover = trayIndex == -1 && previous != null
+        val source = PackManifest(id, StickerNames.truncateField(name, context.getString(R.string.studio_default_name)),
+            StickerNames.truncateField(publisher, "Unknown"), "", stickers = emptyList(),
+            trayIndex = if (keepCover) -1 else trayIndex.coerceIn(images.indices),
+            avoidCache = true, sourceType = "studio", groupId = id)
+        val cover = if (keepCover) File(packDir(context, id), requireNotNull(previous).trayImageFile).readBytes() else null
+        return store(context, source, previous, images.size, cover) { index ->
+            val (file, emojis) = images[index]
+            require(file.isFile && file.length() <= 8 * 1024 * 1024) { context.getString(R.string.studio_bad_image) }
+            val bytes = file.readBytes()
+            RawSticker(file.name, bytes, StickerNames.isAnimatedWebp(bytes)) to emojis
+        }.manifests.single()
+    }
+
+    private fun store(
+        context: Context, source: PackManifest, previous: PackManifest?, count: Int, cover: ByteArray?,
+        load: (Int) -> Pair<RawSticker, List<String>>
+    ): ImportResult {
+        val dir = packDir(context, source.identifier)
+        val revision = UUID.randomUUID().toString().take(12)
         val created = mutableListOf<File>()
-        var committed = false
-        try {
-        val entries = converted.mapIndexed { index, bytes ->
-            val file = "s_${revision}_$index.webp"
-            File(dir, file).also { created += it; it.writeBytes(bytes) }
-            StickerEntry(file, images[index].second.take(3).ifEmpty { listOf("😀") }, "", bytes.size.toLong())
+        val entries = mutableListOf<StickerEntry>()
+        val warnings = mutableListOf<String>()
+        fun write(name: String, bytes: ByteArray) {
+            if (!dir.isDirectory && !dir.mkdirs()) throw ImportException(context.getString(R.string.editor_save_failed))
+            val file = File(dir, name)
+            created += file
+            file.writeBytes(bytes)
         }
-        val traySource = if (animated) {
-            val bytes = converted[trayIndex.coerceIn(converted.indices)]
-            val bitmap = BitmapFactory.decodeByteArray(bytes, 0, bytes.size)
-                ?: throw ImportException(context.getString(R.string.studio_bad_image))
-            ByteArrayOutputStream().use { out ->
-                bitmap.compress(Bitmap.CompressFormat.PNG, 100, out); bitmap.recycle(); out.toByteArray()
-            }
-        } else converted[trayIndex.coerceIn(converted.indices)]
         val tray = "tray_$revision.png"
-        File(dir, tray).also { created += it; it.writeBytes(makeTray(ParsedPack(name, publisher, traySource, emptyList()))) }
-        val manifest = PackManifest(id, StickerNames.truncateField(name, context.getString(R.string.studio_default_name)),
-            StickerNames.truncateField(publisher, "Unknown"), tray,
-            imageDataVersion = ((previous?.imageDataVersion?.toIntOrNull() ?: 0) + 1).toString(),
-            avoidCache = true, animatedStickerPack = animated, stickers = entries, sourceType = "studio", groupId = id)
-        writeManifest(dir, manifest)
-        committed = true
-        // Keep one previous generation for consumers that already received its URIs.
+        val manifest: PackManifest
+        try {
+            repeat(count) { index ->
+                val (raw, emojis) = load(index)
+                val bytes = normalizeSticker(context, raw, index + 1, warnings)
+                if (bytes == null) {
+                    if (source.sourceType == "studio") throw ImportException(context.getString(R.string.studio_bad_image))
+                    return@repeat
+                }
+                val file = "s_${revision}_$index.webp"
+                write(file, bytes)
+                entries += StickerEntry(file, emojis.take(3).ifEmpty { listOf("😀") }, sizeBytes = bytes.size.toLong(),
+                    animated = raw.isAnimatedWebp)
+            }
+            if (entries.isEmpty()) throw ImportException(context.getString(R.string.studio_bad_image))
+            val selected = entries.getOrNull(source.trayIndex) ?: entries.first()
+            val icon = cover?.let { makeTray(it) } ?: makeTray(File(dir, selected.imageFileName).readBytes())
+                ?: throw ImportException(context.getString(R.string.studio_bad_image))
+            write(tray, icon)
+            manifest = source.copy(trayImageFile = tray, stickers = entries, animatedStickerPack = entries.all { it.animated },
+                imageDataVersion = ((previous?.imageDataVersion?.toLongOrNull() ?: 0) + 1).toString())
+            writeManifest(dir, manifest)
+        } catch (error: Throwable) {
+            created.forEach { it.delete() }
+            if (previous == null) dir.delete()
+            throw error
+        }
         val retained = (entries.map { it.imageFileName } + tray +
             previous?.stickers.orEmpty().map { it.imageFileName } + listOfNotNull(previous?.trayImageFile)).toSet()
         dir.listFiles().orEmpty().filter {
-            it.name.matches(Regex("(s_[A-Za-z0-9]+_[0-9]+\\.webp|tray_[A-Za-z0-9]+\\.png)")) && it.name !in retained
+            it.name.matches(Regex("(s_[A-Za-z0-9-]+_[0-9]+\\.webp|tray(_[A-Za-z0-9-]+)?\\.png|sticker_[0-9]+\\.webp)")) && it.name !in retained
         }.forEach { it.delete() }
-        return manifest
-        } catch (error: Throwable) {
-            if (!committed) created.forEach { it.delete() }
-            throw error
-        }
+        return ImportResult(listOf(manifest), warnings)
     }
 
     /** Static fallback conversion: exactly 512x512 WebP, <=100 KB; animated WebP passes through. */
     private fun normalizeSticker(
         context: Context,
         raw: RawSticker,
-        animatedPack: Boolean,
         position: Int,
         warnings: MutableList<String>
-    ): Pair<String, ByteArray>? {
-        if (animatedPack) {
-            if (!raw.isAnimatedWebp) {
-                warnings += context.getString(R.string.import_mixed_animated_skip, position)
-                return null
-            }
-            val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
-            BitmapFactory.decodeByteArray(raw.bytes, 0, raw.bytes.size, bounds)
-            if (bounds.outWidth != 512 || bounds.outHeight != 512) {
-                throw ImportException(context.getString(R.string.studio_bad_image))
-            }
+    ): ByteArray? {
+        if (raw.isAnimatedWebp) {
             if (raw.bytes.size > ANIMATED_LIMIT) {
                 throw ImportException(context.getString(R.string.import_animated_too_large, position, raw.bytes.size / 1024))
             }
-            return raw.originalName to raw.bytes
+            if (!AnimatedWebpEncoder.isAnimatedSticker(raw.bytes)) {
+                throw ImportException(context.getString(R.string.studio_bad_image))
+            }
+            return raw.bytes
         }
-        if (raw.isAnimatedWebp) {
-            warnings += context.getString(R.string.import_mixed_animated_skip, position)
-            return null
-        }
-        if (isCompliantWebp(raw.bytes)) return raw.originalName to raw.bytes
+        if (isCompliantWebp(raw.bytes)) return raw.bytes
         val decodeOptions = BitmapFactory.Options().apply { inJustDecodeBounds = true }
         BitmapFactory.decodeByteArray(raw.bytes, 0, raw.bytes.size, decodeOptions)
         decodeOptions.inSampleSize = 1
@@ -257,7 +245,7 @@ object PackRepository {
             warnings += context.getString(R.string.import_static_too_large, position, (bytes?.size ?: 0) / 1024)
             return null
         }
-        return raw.originalName to bytes
+        return bytes
     }
 
     private fun isCompliantWebp(bytes: ByteArray): Boolean {
@@ -297,28 +285,28 @@ object PackRepository {
         return null
     }
 
-    fun makeTray(parsed: ParsedPack): ByteArray {
-        val source = parsed.trayIconBytes ?: parsed.stickers.firstOrNull()?.bytes
-            ?: throw ImportException("包内没有可用图片生成托盘图标")
-        val bitmap = BitmapFactory.decodeByteArray(source, 0, source.size)
-            ?: throw ImportException("托盘图标或首张贴纸无法解码")
-        val scale = minOf(96f / bitmap.width, 96f / bitmap.height)
-        val w = maxOf(1, (bitmap.width * scale).toInt())
-        val h = maxOf(1, (bitmap.height * scale).toInt())
-        val scaled = Bitmap.createScaledBitmap(bitmap, w, h, true)
+    private fun makeTray(source: ByteArray): ByteArray? {
+        val options = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+        BitmapFactory.decodeByteArray(source, 0, source.size, options)
+        options.inSampleSize = 1
+        while (maxOf(options.outWidth, options.outHeight) / options.inSampleSize > 512) options.inSampleSize *= 2
+        options.inJustDecodeBounds = false
+        val bitmap = if (StickerNames.isAnimatedWebp(source)) AnimatedWebpEncoder.firstFrame(source) ?: return null
+            else BitmapFactory.decodeByteArray(source, 0, source.size, options) ?: return null
         val tray = Bitmap.createBitmap(96, 96, Bitmap.Config.ARGB_8888)
-        val canvas = Canvas(tray)
-        canvas.drawColor(Color.TRANSPARENT)
-        canvas.drawBitmap(scaled, (96 - w) / 2f, (96 - h) / 2f, Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG))
-        val out = ByteArrayOutputStream()
-        tray.compress(Bitmap.CompressFormat.PNG, 100, out)
-        if (out.size() > TRAY_LIMIT) {
-            val reduced = Bitmap.createScaledBitmap(tray, 64, 64, true)
-            val small = ByteArrayOutputStream()
-            reduced.compress(Bitmap.CompressFormat.PNG, 100, small)
-            return small.toByteArray()
+        try {
+            val scale = minOf(96f / bitmap.width, 96f / bitmap.height)
+            val width = bitmap.width * scale
+            val height = bitmap.height * scale
+            val dest = android.graphics.RectF(48f - width / 2, 48f - height / 2, 48f + width / 2, 48f + height / 2)
+            Canvas(tray).drawBitmap(bitmap, null, dest, Paint(Paint.FILTER_BITMAP_FLAG))
+            val out = ByteArrayOutputStream()
+            if (!tray.compress(Bitmap.CompressFormat.PNG, 100, out) || out.size() > TRAY_LIMIT) return null
+            return out.toByteArray()
+        } finally {
+            bitmap.recycle()
+            tray.recycle()
         }
-        return out.toByteArray()
     }
 
     @Synchronized
@@ -332,7 +320,8 @@ object PackRepository {
                 s.getString("image_file"),
                 (0 until emojis.length()).map { emojis.getString(it) }.ifEmpty { listOf("😀") },
                 s.optString("accessibility_text", ""),
-                s.optLong("size_bytes", 0)
+                s.optLong("size_bytes", 0),
+                s.optBoolean("animated", json.optBoolean("animated_sticker_pack", false))
             )
         }
         return PackManifest(
@@ -342,7 +331,8 @@ object PackRepository {
             trayImageFile = json.getString("tray_image_file"),
             imageDataVersion = json.optString("image_data_version", "1"),
             avoidCache = json.optBoolean("avoid_cache", false),
-            animatedStickerPack = json.optBoolean("animated_sticker_pack", false),
+            animatedStickerPack = list.isNotEmpty() && list.all { it.animated },
+            trayIndex = json.optInt("tray_index", -1).takeIf { it in list.indices } ?: -1,
             stickers = list,
             sourceHash = json.optString("source_hash", ""),
             sourceType = json.optString("source_type", "file"),
@@ -355,7 +345,7 @@ object PackRepository {
     }
 
     @Synchronized
-    fun writeManifest(dir: File, manifest: PackManifest) {
+    private fun writeManifest(dir: File, manifest: PackManifest) {
         val stickers = JSONArray()
         manifest.stickers.forEach {
             stickers.put(
@@ -364,6 +354,7 @@ object PackRepository {
                     .put("emojis", JSONArray(it.emojis))
                     .put("accessibility_text", it.accessibilityText)
                     .put("size_bytes", it.sizeBytes)
+                    .put("animated", it.animated)
             )
         }
         val json = JSONObject()
@@ -371,6 +362,7 @@ object PackRepository {
             .put("name", manifest.name)
             .put("publisher", manifest.publisher)
             .put("tray_image_file", manifest.trayImageFile)
+            .put("tray_index", manifest.trayIndex)
             .put("image_data_version", manifest.imageDataVersion)
             .put("avoid_cache", manifest.avoidCache)
             .put("animated_sticker_pack", manifest.animatedStickerPack)

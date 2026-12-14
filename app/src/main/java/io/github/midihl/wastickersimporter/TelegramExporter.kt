@@ -40,7 +40,7 @@ object TelegramExporter {
 
     fun launch(activity: Activity, pack: PackManifest) {
         if (!canShow(activity) || activity in preparingActivities) return
-        if (pack.animatedStickerPack) {
+        if (pack.containsAnimation) {
             if (pack.sourceType == "telegram" && pack.telegramShortName.isNotBlank()) {
                 openOriginalPack(activity, pack.telegramShortName)
             } else {
@@ -118,7 +118,7 @@ object TelegramExporter {
         }
     }
 
-    private suspend fun prepareIntent(context: Context, pack: PackManifest): Intent {
+    internal suspend fun prepareIntent(context: Context, pack: PackManifest): Intent {
         if (pack.stickers.isEmpty()) throw ExportException(context.getString(R.string.telegram_export_empty))
         val packDir = PackRepository.packDir(context, pack.identifier).canonicalFile
         val packsRoot = PackRepository.packsRoot(context).canonicalFile

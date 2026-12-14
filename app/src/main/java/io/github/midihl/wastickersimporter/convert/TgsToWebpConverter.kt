@@ -33,7 +33,7 @@ object TgsToWebpConverter {
         while (frame < end && frames.size < 90) {
             if (cancelled()) throw kotlinx.coroutines.CancellationException("cancelled")
             val bitmap = Bitmap.createBitmap(512, 512, Bitmap.Config.ARGB_8888)
-            frames += AnimatedWebpEncoder.Frame(bitmap, (1000f / 30f).toInt())
+            frames += AnimatedWebpEncoder.Frame(bitmap, (1000f / minOf(fps, 30f)).roundToInt())
             val canvas = Canvas(bitmap)
             canvas.drawColor(Color.TRANSPARENT)
             drawable.setFrame(frame.roundToInt())

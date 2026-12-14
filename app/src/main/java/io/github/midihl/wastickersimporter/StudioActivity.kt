@@ -41,7 +41,7 @@ class StudioActivity : BaseActivity() {
     }
     private val draftPreferences by lazy { getSharedPreferences("studio_sessions", MODE_PRIVATE) }
     private val activeDraftPreference get() = "active_${existing ?: "new"}"
-    private data class Item(var path: String, var emojis: List<String>, val animated: Boolean)
+    private data class Item(var path: String, var emojis: List<String>, val animated: Boolean, val draftId: String = UUID.randomUUID().toString())
     private val items = mutableListOf<Item>()
     private lateinit var root: LinearLayout
     private lateinit var grid: GridLayout
@@ -51,6 +51,7 @@ class StudioActivity : BaseActivity() {
     private lateinit var progress: ProgressBar
     private lateinit var empty: LinearLayout
     private lateinit var addButton: MaterialButton
+    private lateinit var footer: LinearLayout
     private lateinit var work: File
     private val editQueue = mutableListOf<Int>()
     private var importMessage: String? = null
@@ -60,7 +61,7 @@ class StudioActivity : BaseActivity() {
     private var editIndex = -1
     private var busy = false
     private var closed = false
-    private val pick = registerForActivityResult(ActivityResultContracts.PickMultipleVisualMedia(30)) { uris ->
+    private val pick = registerForActivityResult(ActivityResultContracts.PickMultipleVisualMedia()) { uris ->
         if (uris.isNotEmpty()) importUris(uris)
     }
     private val edit = registerForActivityResult(ActivityResultContracts.StartActivityForResult()) { result ->
@@ -98,7 +99,9 @@ class StudioActivity : BaseActivity() {
         setContentView(root)
         ViewCompat.setOnApplyWindowInsetsListener(root) { v, insets ->
             val bars = insets.getInsets(WindowInsetsCompat.Type.systemBars() or WindowInsetsCompat.Type.ime())
-            v.setPadding(bars.left, bars.top, bars.right, bars.bottom); insets
+            v.setPadding(bars.left, bars.top, bars.right, bars.bottom)
+            if (::footer.isInitialized) footer.visibility = if (insets.isVisible(WindowInsetsCompat.Type.ime())) View.GONE else View.VISIBLE
+            insets
         }
         val toolbar = MaterialToolbar(this).apply {
             setTitle(R.string.studio_title); setNavigationIcon(R.drawable.ic_back)
@@ -117,8 +120,8 @@ class StudioActivity : BaseActivity() {
             setText(R.string.studio_details); textSize = 18f; setTypeface(typeface, Typeface.BOLD)
             setPadding(0, 0, 0, dp(12))
         })
-        fun field(hint: Int, next: Boolean): TextInputEditText {
-            val layout = TextInputLayout(this, null, com.google.android.material.R.attr.textInputOutlinedStyle).apply { setHint(hint) }
+        fun field(hintResource: Int, next: Boolean): TextInputEditText {
+            val layout = TextInputLayout(this, null, com.google.android.material.R.attr.textInputOutlinedStyle).apply { setHint(hintResource) }
             val input = TextInputEditText(layout.context).apply {
                 maxLines = 1; setSingleLine(true); minHeight = dp(56); textSize = 16f
                 inputType = android.text.InputType.TYPE_CLASS_TEXT or android.text.InputType.TYPE_TEXT_FLAG_CAP_SENTENCES
@@ -158,7 +161,7 @@ class StudioActivity : BaseActivity() {
         grid.addOnLayoutChangeListener { _, left, _, right, _, oldLeft, _, oldRight, _ ->
             if (right - left > 0 && right - left != oldRight - oldLeft) sizeGridCells()
         }
-        val footer = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setPadding(dp(16), dp(4), dp(16), dp(6)) }
+        footer = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setPadding(dp(16), dp(4), dp(16), dp(6)) }
         button(footer, R.string.studio_save) { save() }
         val discard = MaterialButton(this, null, com.google.android.material.R.attr.borderlessButtonStyle).apply {
             setText(R.string.studio_discard)
@@ -196,7 +199,6 @@ class StudioActivity : BaseActivity() {
         return content
     }
     private fun chooseSource() {
-        if (items.size >= 30) { error(getString(R.string.studio_limit)); return }
         val sheet = BottomSheetDialog(this)
         val body = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setPadding(dp(20), dp(16), dp(20), dp(24)) }
         body.addView(TextView(this).apply { setText(R.string.studio_add_sticker); textSize = 24f; setPadding(dp(4), dp(4), 0, dp(16)) })
@@ -220,10 +222,14 @@ class StudioActivity : BaseActivity() {
             body.addView(card, LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = dp(12) })
         }
         option(R.string.studio_choose_media, R.string.studio_choose_media_note, DrawableChoice.MEDIA) {
-            pick.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageAndVideo))
+            try {
+                pick.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageAndVideo))
+            } catch (_: android.content.ActivityNotFoundException) {
+                error(getString(R.string.studio_no_picker))
+            }
         }
         option(R.string.studio_text_sticker, R.string.studio_choose_text_note, DrawableChoice.TEXT) { createBlank() }
-        sheet.setContentView(body); sheet.show()
+        sheet.setContentView(ScrollView(this).apply { addView(body) }); sheet.show()
     }
     private enum class DrawableChoice { MEDIA, TEXT }
     private fun startWorkspace(requestedKey: String?) {
@@ -245,9 +251,9 @@ class StudioActivity : BaseActivity() {
         if (::work.isInitialized) openDrafts.remove(work.name)
         super.onDestroy()
     }
-    private fun button(parent: LinearLayout, text: Int, action: () -> Unit) {
+    private fun button(parent: LinearLayout, resource: Int, action: () -> Unit) {
         parent.addView(MaterialButton(this).apply {
-            setText(text); minHeight = dp(48); setOnClickListener { action() }
+            setText(resource); minHeight = dp(48); setOnClickListener { action() }
         }, LinearLayout.LayoutParams(if (parent.orientation == LinearLayout.HORIZONTAL) 0 else -1, -2,
             if (parent.orientation == LinearLayout.HORIZONTAL) 1f else 0f).apply { setMargins(dp(2),dp(4),dp(2),dp(4)) })
     }
@@ -255,8 +261,10 @@ class StudioActivity : BaseActivity() {
         val pack = existing?.let { PackRepository.get(this,it) }
         name.setText(intent.getStringExtra("draft_name") ?: pack?.name ?: getString(R.string.studio_default_name))
         author.setText(intent.getStringExtra("draft_author") ?: pack?.publisher ?: "")
-        pack?.stickers?.forEach { s ->
-            items += Item(File(PackRepository.packDir(this,pack.identifier),s.imageFileName).absolutePath,s.emojis,pack.animatedStickerPack)
+        tray = pack?.trayIndex ?: 0
+        pack?.stickers?.forEach { sticker ->
+            val file = File(PackRepository.packDir(this, pack.identifier), sticker.imageFileName)
+            items += Item(file.absolutePath, sticker.emojis, sticker.animated)
         }
         persist()
     }
@@ -269,18 +277,17 @@ class StudioActivity : BaseActivity() {
         val restoredTarget = json.optString("target_id", targetId)
         require(restoredTarget == existing || restoredTarget.matches(Regex("studio-[A-Za-z0-9-]{1,80}")))
         val array = json.getJSONArray("items")
-        require(array.length() <= 30)
         val restoredItems = (0 until array.length()).map { index ->
             val entry = array.getJSONObject(index)
             val path = entry.getString("path")
             require(File(path).isFile)
             val emojis = entry.getJSONArray("emojis")
-            Item(path, (0 until emojis.length()).map { emojis.getString(it) }, entry.getBoolean("animated"))
+            Item(path, (0 until emojis.length()).map { emojis.getString(it) }, entry.getBoolean("animated"),
+                entry.optString("editor_draft_id", path))
         }
-        require(restoredItems.all { it.animated } || restoredItems.none { it.animated })
         val restoredTray = json.optInt("tray", 0)
         val restoredEditing = json.optInt("editing", -1)
-        require(restoredTray == 0 || restoredTray in restoredItems.indices)
+        require(restoredTray == -1 || restoredTray == 0 || restoredTray in restoredItems.indices)
         require(restoredEditing == -1 || restoredEditing in restoredItems.indices)
         name.setText(restoredName)
         author.setText(restoredAuthor)
@@ -302,7 +309,8 @@ class StudioActivity : BaseActivity() {
         if (closed || !::work.isInitialized || !::name.isInitialized) return
         work.mkdirs()
         val json = JSONObject().put("target_id",targetId).put("name",name.text.toString()).put("author",author.text.toString()).put("tray",tray).put("editing",editIndex)
-        val array = JSONArray(); items.forEach { array.put(JSONObject().put("path",it.path).put("emojis",JSONArray(it.emojis)).put("animated",it.animated)) }
+        val array = JSONArray(); items.forEach { array.put(JSONObject().put("path",it.path).put("emojis",JSONArray(it.emojis))
+            .put("animated",it.animated).put("editor_draft_id",it.draftId)) }
         json.put("items",array).put("edit_queue", JSONArray(editQueue)).put("import_message", importMessage ?: "")
         val file = android.util.AtomicFile(File(work,"draft.json"))
         val output = file.startWrite()
@@ -322,10 +330,18 @@ class StudioActivity : BaseActivity() {
     override fun onSaveInstanceState(out: Bundle) {
         persist(); out.putString("work",work.name); out.putString("existing",existing); super.onSaveInstanceState(out)
     }
+    private fun setBusy(value: Boolean) {
+        busy = value
+        progress.visibility = if (busy) View.VISIBLE else View.GONE
+        addButton.isEnabled = !busy
+        name.isEnabled = !busy
+        author.isEnabled = !busy
+        for (index in 0 until footer.childCount) footer.getChildAt(index).isEnabled = !busy
+    }
     private fun refresh() {
         grid.removeAllViews(); count.text = getString(R.string.studio_short_count, items.size)
         empty.visibility = if (items.isEmpty()) View.VISIBLE else View.GONE
-        addButton.isEnabled = !busy && items.size < 30
+        addButton.isEnabled = !busy
         val cellWidth = ((grid.width.takeIf { it > 0 } ?: (resources.displayMetrics.widthPixels - dp(64))) / 3 - dp(6)).coerceAtLeast(1)
         items.forEachIndexed { index, item ->
             val card = MaterialCardView(this).apply {
@@ -337,7 +353,7 @@ class StudioActivity : BaseActivity() {
             }
             val content = LinearLayout(this).apply { orientation=LinearLayout.VERTICAL; setPadding(dp(6),dp(6),dp(6),dp(6)) }
             val image = ImageView(this).apply { scaleType=ImageView.ScaleType.FIT_CENTER }
-            ImageLoaders.loadFile(image, File(item.path))
+            ImageLoaders.loadFile(image, File(item.path), sampleSize = 4)
             content.addView(image,LinearLayout.LayoutParams(-1,dp(86)))
             content.addView(TextView(this).apply { text="${index+1}  ${item.emojis.joinToString("")} ${if(index==tray) "★" else ""} ${if(item.animated) "▶" else ""}"; gravity=android.view.Gravity.CENTER; textSize=13f })
             card.addView(content); card.setOnClickListener { if(!busy) actions(index) }
@@ -352,19 +368,56 @@ class StudioActivity : BaseActivity() {
         }
     }
     private fun actions(index: Int) {
-        val actions=intArrayOf(R.string.studio_edit,R.string.studio_emojis,R.string.studio_duplicate,R.string.studio_move_left,R.string.studio_move_right,R.string.studio_cover,R.string.delete_confirm)
-        MaterialAlertDialogBuilder(this).setTitle(getString(R.string.studio_item_title,index+1)).setItems(actions.map { getString(it) }.toTypedArray()) { _, which ->
-            when(which) {
-                0 -> if(items[index].animated) error(getString(R.string.studio_animation_edit)) else openEditor(index)
-                1 -> { val input=TextInputEditText(this).apply { setText(items[index].emojis.joinToString("")); hint=getString(R.string.studio_emojis) }
-                    MaterialAlertDialogBuilder(this).setTitle(R.string.studio_emojis).setView(input).setPositiveButton(android.R.string.ok) { _,_ -> items[index].emojis=StickerNames.emojisFromFileName(input.text.toString()); persist(); refresh() }.setNegativeButton(android.R.string.cancel,null).show() }
-                2 -> if(items.size<30) { items.add(index+1,items[index].copy()); if(tray>index) tray++ } else error(getString(R.string.studio_limit))
-                3 -> if(index>0) move(index,index-1)
-                4 -> if(index<items.lastIndex) move(index,index+1)
-                5 -> tray=index
-                6 -> { items.removeAt(index); if(tray>index) tray--; if(tray>=items.size) tray=0 }
-            }; persist(); refresh()
+        val actions = buildList {
+            if (!items[index].animated) add(R.string.studio_edit)
+            add(R.string.studio_emojis)
+            add(R.string.studio_duplicate)
+            if (index > 0) add(R.string.studio_move_left)
+            if (index < items.lastIndex) add(R.string.studio_move_right)
+            if (index != tray) add(R.string.studio_cover)
+            add(R.string.delete_confirm)
+        }
+        MaterialAlertDialogBuilder(this).setTitle(getString(R.string.studio_item_title, index + 1))
+            .setItems(actions.map { getString(it) }.toTypedArray()) { _, which ->
+            when (actions[which]) {
+                R.string.studio_edit -> return@setItems openEditor(index)
+                R.string.studio_emojis -> return@setItems editEmojis(index)
+                R.string.studio_duplicate -> {
+                    items.add(index + 1, items[index].copy(draftId = UUID.randomUUID().toString()))
+                    if (tray > index) tray++
+                }
+                R.string.studio_move_left -> move(index, index - 1)
+                R.string.studio_move_right -> move(index, index + 1)
+                R.string.studio_cover -> tray = index
+                R.string.delete_confirm -> {
+                    MaterialAlertDialogBuilder(this).setMessage(getString(R.string.studio_delete_question, index + 1))
+                        .setNegativeButton(android.R.string.cancel, null)
+                        .setPositiveButton(R.string.delete_confirm) { _, _ ->
+                            items.removeAt(index)
+                            if (tray > index) tray--
+                            if (tray >= items.size || items.isEmpty()) tray = 0
+                            persist(); refresh()
+                        }.show()
+                    return@setItems
+                }
+            }
+            persist(); refresh()
         }.show()
+    }
+    private fun editEmojis(index: Int) {
+        val input = TextInputEditText(this).apply {
+            setText(items[index].emojis.joinToString("")); selectAll(); setSingleLine(true)
+        }
+        val dialog = MaterialAlertDialogBuilder(this).setTitle(R.string.studio_emojis).setView(input)
+            .setPositiveButton(android.R.string.ok, null).setNegativeButton(android.R.string.cancel, null).show()
+        dialog.getButton(-1).setOnClickListener {
+            val emojis = StickerNames.emojisFromFileName(input.text.toString(), "").filter { it.isNotEmpty() }
+            if (emojis.isEmpty()) input.error = getString(R.string.studio_emoji_required)
+            else {
+                items[index].emojis = emojis
+                persist(); refresh(); dialog.dismiss()
+            }
+        }
     }
     private fun move(from:Int,to:Int) {
         java.util.Collections.swap(items,from,to)
@@ -372,7 +425,8 @@ class StudioActivity : BaseActivity() {
     }
     private fun openEditor(index: Int, startText: Boolean = false) {
         editIndex = index; persist()
-        edit.launch(Intent(this, StickerEditorActivity::class.java).putExtra("input_path", items[index].path).putExtra("start_text", startText))
+        edit.launch(Intent(this, StickerEditorActivity::class.java).putExtra("input_path", items[index].path)
+            .putExtra("editor_draft_id", items[index].draftId).putExtra("start_text", startText))
     }
     private fun openNextEditor() {
         if (isFinishing || isDestroyed || busy || editIndex >= 0 || !lifecycle.currentState.isAtLeast(androidx.lifecycle.Lifecycle.State.RESUMED)) return
@@ -386,46 +440,62 @@ class StudioActivity : BaseActivity() {
     }
     private fun createBlank() {
         if(busy) return
-        if(items.size>=30) { error(getString(R.string.studio_limit)); return }
-        if(items.any { it.animated }) { error(getString(R.string.studio_mixed)); return }
-        val bitmap=android.graphics.Bitmap.createBitmap(512,512,android.graphics.Bitmap.Config.ARGB_8888)
-        val file=File(work,"${UUID.randomUUID()}.png"); file.outputStream().use { bitmap.compress(android.graphics.Bitmap.CompressFormat.PNG,100,it) }; bitmap.recycle()
-        items+=Item(file.absolutePath,listOf("😀"),false); persist(); refresh(); openEditor(items.lastIndex, startText = true)
+        val file = File(work, "${UUID.randomUUID()}.png")
+        val bitmap = StickerImageTools.empty()
+        try {
+            StickerImageTools.writePng(bitmap, file)
+        } catch (_: Exception) {
+            error(getString(R.string.editor_save_failed)); return
+        } finally { bitmap.recycle() }
+        items += Item(file.absolutePath, listOf("😀"), false)
+        refresh(); openEditor(items.lastIndex, startText = true)
     }
-    private fun importUris(uris:List<Uri>) {
-        if(busy) return
-        if(items.size+uris.size>30) { error(getString(R.string.studio_limit)); return }
-        val hasVideo=uris.any { val type=contentResolver.getType(it).orEmpty(); type.startsWith("video/") || type=="image/gif" }
-        if(hasVideo) {
+    private fun importUris(uris: List<Uri>) {
+        if (busy) return
+        setBusy(true)
+        lifecycleScope.launch {
+            val hasVideo = withContext(Dispatchers.IO) { uris.any { StudioMediaImporter.needsTrim(this@StudioActivity, it) } }
+            setBusy(false)
+            if (hasVideo) chooseTrim(uris) else performImport(uris, 0f, 3f)
+        }
+    }
+    private fun chooseTrim(uris: List<Uri>) {
             val body=LinearLayout(this).apply { orientation=LinearLayout.VERTICAL; setPadding(dp(24),0,dp(24),0) }
             val start=TextInputEditText(this).apply { hint=getString(R.string.studio_video_start); inputType=android.text.InputType.TYPE_CLASS_NUMBER or android.text.InputType.TYPE_NUMBER_FLAG_DECIMAL; setText("0") }
             val duration=TextInputEditText(this).apply { hint=getString(R.string.studio_video_duration); inputType=start.inputType; setText("3") }
-            body.addView(TextView(this).apply { setText(R.string.studio_video_note) }); body.addView(start); body.addView(duration)
-            val dialog=MaterialAlertDialogBuilder(this).setTitle(R.string.studio_add_media).setView(body).setNegativeButton(android.R.string.cancel,null).setPositiveButton(android.R.string.ok,null).create()
+            body.addView(TextView(this).apply { setText(R.string.studio_video_note) })
+            for (field in listOf(start, duration)) {
+                body.addView(TextInputLayout(this).apply { hint = field.hint; field.hint = null; addView(field) })
+            }
+            val dialog=MaterialAlertDialogBuilder(this).setTitle(R.string.studio_add_media).setView(ScrollView(this).apply { addView(body) }).setNegativeButton(android.R.string.cancel,null).setPositiveButton(android.R.string.ok,null).create()
             dialog.setOnShowListener { dialog.getButton(-1).setOnClickListener {
-                val s=start.text.toString().toFloatOrNull(); val d=duration.text.toString().toFloatOrNull()
-                if(s==null || !s.isFinite() || s<0 || d==null || !d.isFinite() || d<=0 || d>3) { duration.error=getString(R.string.studio_video_range) }
-                else { dialog.dismiss(); performImport(uris,s,d) }
+                val from = start.text.toString().replace(',', '.').toFloatOrNull()
+                val length = duration.text.toString().replace(',', '.').toFloatOrNull()
+                when {
+                    from == null || !from.isFinite() || from < 0 -> start.error = getString(R.string.studio_video_range)
+                    length == null || !length.isFinite() || length <= 0 || length > 3 -> duration.error = getString(R.string.studio_video_range)
+                    else -> { dialog.dismiss(); performImport(uris, from, length) }
+                }
             } }; dialog.show()
-        } else performImport(uris,0f,3f)
     }
     private fun performImport(uris:List<Uri>,start:Float,duration:Float) {
-        busy=true; progress.visibility=View.VISIBLE
+        setBusy(true)
         lifecycleScope.launch {
             val failures=mutableListOf<String>()
-            for(uri in uris) {
+            for ((index, uri) in uris.withIndex()) {
                 kotlinx.coroutines.currentCoroutineContext().ensureActive()
                 val result=withContext(Dispatchers.IO) { runCatching { StudioMediaImporter.import(this@StudioActivity,uri,work,start,duration) } }
                 result.onSuccess { imported ->
-                    if(items.isNotEmpty() && items.first().animated!=imported.animated) failures+=getString(R.string.studio_mixed)
-                    else {
-                        items += Item(imported.path, listOf("😀"), imported.animated)
-                        if (!imported.animated) editQueue += items.lastIndex
-                        persist(); refresh()
-                    }
-                }.onFailure { if(it is CancellationException) throw it; failures+=it.message ?: getString(R.string.studio_bad_image) }
+                    items += Item(imported.path, listOf("😀"), imported.animated)
+                    if (!imported.animated) editQueue += items.lastIndex
+                    count.text = getString(R.string.studio_short_count, items.size)
+                    if (index % 5 == 0) persist()
+                }.onFailure {
+                    if (it is CancellationException) throw it
+                    failures += getString(R.string.studio_import_failed, index + 1, it.message ?: getString(R.string.studio_bad_image))
+                }
             }
-            busy = false; progress.visibility = View.GONE
+            setBusy(false)
             importMessage = failures.distinct().joinToString("\n").takeIf { it.isNotEmpty() }
             persist(); refresh(); openNextEditor()
         }
@@ -434,11 +504,11 @@ class StudioActivity : BaseActivity() {
         if(busy) return
         if(items.isEmpty()) { error(getString(R.string.studio_empty)); return }
         if(name.text.isNullOrBlank()) { name.error=getString(R.string.pack_name_hint); return }
-        persist(); busy=true; progress.visibility=View.VISIBLE
+        persist(); setBusy(true)
         val snapshot=items.map { File(it.path) to it.emojis }; val title=name.text.toString(); val publisher=author.text.toString()
         lifecycleScope.launch {
             val result=withContext(Dispatchers.IO) { runCatching { PackRepository.saveStudio(this@StudioActivity,targetId,title,publisher,snapshot,tray) } }
-            busy=false; progress.visibility=View.GONE
+            setBusy(false)
             result.onSuccess { pack ->
                 closeWorkspace(); ImageLoaders.clear()
                 startActivity(Intent(this@StudioActivity,PreviewActivity::class.java).putExtra(PreviewActivity.EXTRA_IDENTIFIER,pack.identifier)); finish()

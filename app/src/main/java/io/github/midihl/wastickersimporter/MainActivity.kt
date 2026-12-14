@@ -32,7 +32,6 @@ import io.github.midihl.wastickersimporter.telegram.TelegramImportCoordinator
 import io.github.midihl.wastickersimporter.telegram.TelegramLinkParser
 import io.github.midihl.wastickersimporter.telegram.TelegramTokenStore
 import io.github.midihl.wastickersimporter.telegram.WastickersExporter
-import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import androidx.lifecycle.lifecycleScope
 import androidx.lifecycle.repeatOnLifecycle
@@ -41,7 +40,6 @@ import io.github.midihl.wastickersimporter.telegram.ImportTaskState
 import io.github.midihl.wastickersimporter.telegram.ImportStage
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
-import java.io.File
 
 class MainActivity : BaseActivity() {
     companion object { const val EXTRA_TELEGRAM_SHOR_NAME = "telegram_short_name" }
@@ -80,9 +78,7 @@ class MainActivity : BaseActivity() {
     }
     private var pendingExport: PackManifest? = null
 
-    private val addPack = registerForActivityResult(AddPackContract()) { (code, data) ->
-        showResult(WhatsAppImporter.describeResult(this, code, data))
-    }
+    private val whatsApp = WhatsAppAddFlow(this, ::showError) { message, _ -> showResult(message) }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -94,7 +90,7 @@ class MainActivity : BaseActivity() {
         tgFetch = findViewById(R.id.telegram_fetch_button)
         tgInput = findViewById(R.id.telegram_link_input)
         adapter = PackAdapter(
-            onAdd = { pack -> launchAdd(pack.identifier, pack.name) },
+            onAdd = whatsApp::start,
             onDelete = { pack -> confirmDelete(pack) },
             onOpen = { pack -> openPreview(pack.identifier) },
             onExport = { pack -> startExport(pack) },
@@ -214,7 +210,7 @@ class MainActivity : BaseActivity() {
             startTelegramFetch(incoming.data.toString())
             return
         }
-        if (incoming?.type?.startsWith("image/") == true || incoming?.type?.startsWith("video/") == true) {
+        if (incoming?.action == Intent.ACTION_SEND_MULTIPLE || incoming?.type?.startsWith("image/") == true || incoming?.type?.startsWith("video/") == true) {
             val media = when (incoming.action) {
                 Intent.ACTION_SEND_MULTIPLE -> incoming.getParcelableArrayListExtra<Uri>(Intent.EXTRA_STREAM)
                 Intent.ACTION_SEND -> incoming.getParcelableExtra<Uri>(Intent.EXTRA_STREAM)?.let { arrayListOf(it) }
@@ -248,12 +244,14 @@ class MainActivity : BaseActivity() {
 
     private fun importUri(uri: Uri, title: String?) {
         progress.visibility = View.VISIBLE
-        val suggested = title ?: displayName(uri)
         archiveImportsInFlight++
-        CoroutineScope(Dispatchers.Main).launch {
+        lifecycleScope.launch {
             val result = try {
                 withContext(Dispatchers.IO) {
-                    runCatching { PackRepository.importFromUri(applicationContext, uri, suggested) }
+                    runCatching {
+                        val suggested = title ?: runCatching { displayName(uri) }.getOrNull() ?: "stickers.wastickers"
+                        PackRepository.importFromUri(applicationContext, uri, suggested)
+                    }
                 }
             } finally {
                 archiveImportsInFlight--
@@ -265,7 +263,7 @@ class MainActivity : BaseActivity() {
                     reload()
                     val warnings = imported.warnings.joinToString("\n")
                     showResult(getString(R.string.import_saved, imported.manifests.size) + if (warnings.isBlank()) "" else "\n$warnings")
-                    if (imported.manifests.size == 1) openPreview(imported.manifests.first().identifier)
+                    if (warnings.isBlank()) openPreview(imported.manifests.single().identifier)
                 },
                 onFailure = { error -> showError(error.message ?: getString(R.string.error_unknown)) }
             )
@@ -394,25 +392,6 @@ class MainActivity : BaseActivity() {
         if (UiMotion.animationsEnabled(this)) {
             @Suppress("DEPRECATION")
             overridePendingTransition(R.anim.m3_fade_slide_in, R.anim.m3_fade_hold)
-        }
-    }
-
-    private fun launchAdd(identifier: String, name: String) {
-        if ((PackRepository.get(this, identifier)?.stickerCount ?: 0) < 3) {
-            showError(getString(R.string.studio_whatsapp_min)); return
-        }
-        val targets = WhatsAppImporter.installedTargets(this)
-        when {
-            targets.isEmpty() -> showError(getString(R.string.error_no_whatsapp))
-            targets.size == 1 -> addPack.launch(WhatsAppImporter.intent(identifier, name).setPackage(targets.first()))
-            else -> {
-                val labels = arrayOf(getString(R.string.target_whatsapp), getString(R.string.target_whatsapp_business))
-                MaterialAlertDialogBuilder(this)
-                    .setTitle(R.string.choose_target_title)
-                    .setItems(labels) { _, which ->
-                        addPack.launch(WhatsAppImporter.intent(identifier, name).setPackage(targets[which]))
-                    }.show()
-            }
         }
     }
 

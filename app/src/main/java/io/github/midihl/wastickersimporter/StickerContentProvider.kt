@@ -110,7 +110,7 @@ class StickerContentProvider : ContentProvider() {
         val pack = loadPacks().firstOrNull { it.identifier == identifier } ?: return null
         val allowed = fileName == pack.trayImageFile || pack.stickers.any { it.imageFileName == fileName }
         if (!allowed || fileName.contains("..") || fileName.contains('/')) return null
-        val file = File(packDirectory(identifier), fileName)
+        val file = File(PackRepository.packDir(requireNotNull(context), pack.groupId), fileName)
         if (!file.isFile) return null
         return AssetFileDescriptor(ParcelFileDescriptor.open(file, ParcelFileDescriptor.MODE_READ_ONLY), 0, file.length())
     }
@@ -166,7 +166,7 @@ class StickerContentProvider : ContentProvider() {
                 )
             )
         }
-        context?.contentResolver?.notifyChange(uri, null)
+        context?.contentResolver?.let { cursor.setNotificationUri(it, uri) }
         return cursor
     }
 
@@ -178,17 +178,14 @@ class StickerContentProvider : ContentProvider() {
         pack?.stickers?.forEach { sticker: StickerEntry ->
             cursor.addRow(arrayOf(sticker.imageFileName, sticker.emojis.joinToString(","), sticker.accessibilityText))
         }
-        context?.contentResolver?.notifyChange(uri, null)
+        context?.contentResolver?.let { cursor.setNotificationUri(it, uri) }
         return cursor
     }
 
     private fun loadPacks(): List<PackManifest> {
         val appContext = context ?: return emptyList()
-        return PackRepository.manifests(appContext)
+        return PackRepository.manifests(appContext).flatMap { WhatsAppImporter.plan(appContext, it).parts }
     }
-
-    private fun packDirectory(identifier: String): File =
-        File(File(context!!.filesDir, "packs"), identifier)
 
     @Throws(FileNotFoundException::class)
     override fun openFile(uri: Uri, mode: String): ParcelFileDescriptor? =

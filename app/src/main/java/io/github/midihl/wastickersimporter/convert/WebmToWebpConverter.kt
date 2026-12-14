@@ -16,7 +16,7 @@ object WebmToWebpConverter {
         workDir.listFiles()?.filter { it.name.startsWith("frame_") && it.name.endsWith(".png") }?.forEach { it.delete() }
         val command = arrayOf(
             "-y", "-threads", "1", "-filter_threads", "1", "-i", source.absolutePath, "-t", "3", "-frames:v", "90", "-threads", "1",
-            "-vf", "fps=$FPS,scale=512:512:force_original_aspect_ratio=decrease,pad=512:512:(ow-iw)/2:(oh-ih)/2:color=0x00000000,format=rgba",
+            "-vf", "fps=$FPS,scale=512:512:force_original_aspect_ratio=decrease,format=rgba,pad=512:512:(ow-iw)/2:(oh-ih)/2:color=0x00000000",
             "-start_number", "0", pattern.absolutePath
         )
         val session = FFmpegKit.executeWithArguments(command)

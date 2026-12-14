@@ -13,7 +13,6 @@ import io.github.midihl.wastickersimporter.model.StickerMetadata
 import io.github.midihl.wastickersimporter.model.StickerNames
 import java.io.File
 import java.security.MessageDigest
-import java.util.Locale
 import java.util.UUID
 import java.util.concurrent.atomic.AtomicInteger
 import kotlinx.coroutines.CancellationException
@@ -111,69 +110,22 @@ class TelegramImportCoordinator(
                     while (true) { checkCancelled(); val count = input.read(buffer); if (count < 0) break; digest.update(buffer, 0, count) }
                 }
             }
-            if (converted.size < 3) throw ImportFailure(context.getString(R.string.telegram_too_few_valid, converted.size))
-            val sourceHash = digest.digest().joinToString("") { "%02x".format(Locale.ROOT, it) }.take(12)
-            val trayBytes = resolveTray(set, converted.first().bytes)
-            val displayName = set.title.ifBlank { shortName }
+            if (converted.isEmpty()) throw ImportFailure(context.getString(R.string.telegram_too_few_valid))
+            val sourceHash = StickerNames.digestPrefix(digest.digest())
+            val trayBytes = resolveTray(set)
             val emojisByFileName = converted.associate { it.fileName to it.emojis }
             val parsed = ParsedPack(
-                name = shortName,
+                name = set.title.ifBlank { shortName },
                 publisher = "Telegram · $shortName",
                 trayIconBytes = trayBytes,
                 stickers = converted.map { RawSticker(it.fileName, it.bytes, StickerNames.isAnimatedWebp(it.bytes)) }
             )
             checkCancelled()
             onProgress(ImportProgress(total, total, ImportStage.SAVE))
-            // Only the final disk commit is serialized, not fetching/download/conversion.
-            synchronized(PackRepository) {
-                checkCancelled()
-                val materialized = PackRepository.materialize(context, parsed, parsed.name.toByteArray()) { fileName ->
-                    emojisByFileName[fileName].orEmpty().ifEmpty { listOf("😀") }
-                }
-                val groupId = StickerNames.identifier(shortName, sourceHash)
-                val now = System.currentTimeMillis()
-                val animated = parsed.stickers.any { it.isAnimatedWebp }
-                val oldParts = PackRepository.manifests(context)
-                    .filter { it.sourceType == "telegram" && it.telegramShortName.equals(shortName, ignoreCase = true) }
-
-                // Move all generated files first; write final manifests only after the move.
-                val targets = materialized.manifests.mapIndexed { index, old ->
-                    val totalParts = materialized.manifests.size
-                    val suffix = if (totalParts > 1) "-part${index + 1}of$totalParts" else ""
-                    val identifier = StickerNames.identifier(shortName, sourceHash, suffix)
-                    val src = PackRepository.packDir(context, old.identifier)
-                    val dst = PackRepository.packDir(context, identifier)
-                    if (old.identifier != identifier) {
-                        dst.deleteRecursively()
-                        if (!src.renameTo(dst)) throw ImportFailure("cannot materialize pack directory")
-                    }
-                    val prior = oldParts.firstOrNull { it.identifier == identifier }
-                        ?: oldParts.firstOrNull { it.partIndex == index }
-                    val dataVersion = ((prior?.imageDataVersion?.toIntOrNull() ?: 0) + 1).toString()
-                    val suffixName = if (totalParts > 1) " (${index + 1}/$totalParts)" else ""
-                    val finalName = prior?.name?.takeIf { it.isNotBlank() } ?: "$displayName$suffixName"
-                    finalName to old.copy(
-                        identifier = identifier,
-                        name = StickerNames.truncateField(finalName, displayName),
-                        publisher = prior?.publisher?.takeIf { it.isNotBlank() } ?: "Telegram · $shortName",
-                        imageDataVersion = dataVersion,
-                        animatedStickerPack = animated,
-                        sourceHash = sourceHash,
-                        sourceType = "telegram",
-                        telegramShortName = shortName,
-                        fetchedAt = now,
-                        groupId = groupId,
-                        partIndex = index,
-                        partCount = totalParts
-                    )
-                }
-                val manifests = targets.map { (_, manifest) ->
-                    PackRepository.writeManifest(PackRepository.packDir(context, manifest.identifier), manifest)
-                    manifest
-                }
-                cleanupOldTelegramParts(shortName, manifests.map { it.identifier }.toSet())
-                Result(manifests, warnings + materialized.warnings, sourceHash)
+            val stored = PackRepository.importPack(context, parsed, sourceHash, shortName) { fileName ->
+                emojisByFileName.getValue(fileName)
             }
+            Result(stored.manifests, warnings + stored.warnings, sourceHash)
         }
     } finally {
         // coroutineScope waits for every worker before removing this task's files.
@@ -185,24 +137,13 @@ class TelegramImportCoordinator(
             String(Character.toChars(cp)).takeIf { Character.isLetterOrDigit(it.codePointAt(0)) || cp == 0x5F || cp == 0x2D } ?: "e"
         }.take(24).ifBlank { "emoji" }
 
-    private fun resolveTray(set: TelegramStickerSet, firstSticker: ByteArray): ByteArray? {
+    private fun resolveTray(set: TelegramStickerSet): ByteArray? {
         val thumbId = set.thumbnailFileId.ifBlank { set.stickers.firstOrNull()?.thumbnailFileId.orEmpty() }
         if (thumbId.isNotBlank()) {
             val file = File(cacheDir, "tray.bin")
-            runCatching { client.downloadFile(thumbId, file) }
-                .mapCatching { PackRepository.makeTray(ParsedPack("", "", file.readBytes(), listOf(RawSticker("tray", file.readBytes(), false)))) }
-                .getOrNull()?.let { file.delete(); return it }
-            file.delete()
+            return runCatching { client.downloadFile(thumbId, file).readBytes() }.getOrNull()
         }
-        return runCatching {
-            PackRepository.makeTray(ParsedPack("", "", firstSticker, listOf(RawSticker("first", firstSticker, false))))
-        }.getOrNull()
-    }
-
-    private fun cleanupOldTelegramParts(shortName: String, keep: Set<String>) {
-        PackRepository.manifests(context)
-            .filter { it.sourceType == "telegram" && it.telegramShortName.equals(shortName, ignoreCase = true) && it.identifier !in keep }
-            .forEach { PackRepository.delete(context, it.identifier) }
+        return null
     }
 
     class CancelledException : CancellationException("cancelled")

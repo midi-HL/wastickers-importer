@@ -16,7 +16,7 @@ Sticker Studio is a free, open-source, ad-free Android app for creating, editing
 - **Edit with a full set of tools.** Crop into rectangles, rounded shapes, circles, or a freehand selection. Erase and restore areas, remove connected regions of similar color, add text, draw, apply outlines, rotate, mirror, and adjust brightness or saturation. Undo and redo let you revisit recent edits.
 - **Move and zoom naturally.** Drag or pinch to position a sticker. Zoom in while using a detail tool to work more precisely.
 - **Keep a personal sticker library.** Save drafts, choose covers and emoji, duplicate or reorder stickers, and come back to edit a pack later.
-- **Import packs you already have.** Open or share a `.wastickers` file, or paste a Telegram sticker-pack link to download and convert its stickers. Large imported packs are split into smaller packs.
+- **Import packs you already have.** Open or share a `.wastickers` file, or paste a Telegram sticker-pack link to download and convert its stickers. Large packs remain whole in your library and Telegram; they are split only when adding to WhatsApp.
 - **Import several Telegram packs at once.** Add each link as a separate task and keep adding links while downloads and conversions run. Follow individual progress, cancel or retry a task, and choose 1–6 shared import threads in Settings (default: 2). Animated conversions also respect available memory.
 - **Share across your chat apps.** Add packs through WhatsApp, WhatsApp Business, or Telegram, or export a `.wastickers` file to keep or share.
 - **Choose your appearance.** Switch between light, dark, or system appearance, choose a color palette, or use wallpaper colors on supported devices.
@@ -59,7 +59,7 @@ Download an APK from [GitHub Releases](https://github.com/midi-HL/wastickers-imp
 4. Back in the studio, arrange stickers, assign emoji, and choose a cover. Drafts are kept when you leave.
 5. Tap **Save sticker pack**, then add it to a chat app or export it. You can reopen the pack to edit it later.
 
-For GIFs and videos, choose a start time and a clip length of up to three seconds. Static and animated stickers are kept in separate packs.
+For GIFs and videos, choose a start time and a clip length of up to three seconds. A local pack can contain any number of static and animated stickers; the detailed canvas editor works with static images.
 
 ### Import a `.wastickers` file
 
@@ -83,7 +83,7 @@ Sticker Studio prepares your stickers for WhatsApp's format requirements.
 
 | Requirement | How the app handles it |
 | --- | --- |
-| 3–30 stickers per pack | The local library can save 1–30 stickers. Adding to WhatsApp requires at least 3; large imported packs are split and the final group is adjusted. |
+| 3–30 stickers per WhatsApp pack | The local library and Telegram keep the original pack whole. On WhatsApp add, static and animated stickers are grouped separately and each eligible group is split into packs of 3–30. Groups with fewer than 3 stay in the original local pack. |
 | 512 × 512 WebP | Images are resized proportionally and centered on a transparent canvas. |
 | Static stickers up to 100 KB | Compression quality is reduced as needed. Images that still exceed the limit are reported. |
 | Animated stickers up to 500 KB | Converted animations can use lower quality or frame rates. Complex clips may still exceed the limit. |
