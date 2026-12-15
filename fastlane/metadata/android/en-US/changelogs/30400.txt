@@ -1,0 +1,3 @@
+Large packs are split automatically and grouped by static/animated, 3-30 stickers per pack, confirmed one by one in WhatsApp; the original pack stays intact.
+Types with fewer than 3 stickers stay in the local pack with a clear message; interrupted adding can retry the current pack.
+Clearer import errors for oversized or incomplete files; deleting a draft sticker now asks for confirmation.
